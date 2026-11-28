@@ -192,11 +192,45 @@ def create_network(
     )
 
 
-def save_rl(model: RLNetwork, path: str | Path) -> None:
+def _compact_matrix(rows: list, decimals: int) -> list:
+    return [[round(float(value), decimals) for value in row] for row in rows]
+
+
+def _compact_vector(values: list, decimals: int) -> list:
+    return [round(float(value), decimals) for value in values]
+
+
+def save_rl(
+    model: RLNetwork,
+    path: str | Path,
+    *,
+    compact: bool = False,
+    decimals: int = 5,
+) -> None:
+    """Write an RLNetwork JSON file.
+
+    Large networks produce very big pretty-printed JSON (a 2048/1024/1024 v4
+    model is ~104 MB). ``compact=True`` drops indentation and rounds weights to
+    ``decimals`` places, which cuts that to ~30 MB while keeping float32-level
+    accuracy (abs error <= 5e-6 at the default 5 decimals).
+    """
+
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
+    payload = model.to_dict()
+    if compact:
+        for key in ("W1", "W2", "Wa", "Wp"):
+            payload[key] = _compact_matrix(payload[key], decimals)
+        for key in ("b1", "b2", "ba", "wv"):
+            payload[key] = _compact_vector(payload[key], decimals)
+        payload["bp"] = round(float(payload["bp"]), decimals)
+        payload["bv"] = round(float(payload["bv"]), decimals)
+        with destination.open("w", encoding="utf-8") as stream:
+            json.dump(payload, stream, ensure_ascii=False, separators=(",", ":"))
+            stream.write("\n")
+        return
     with destination.open("w", encoding="utf-8") as stream:
-        json.dump(model.to_dict(), stream, ensure_ascii=False, indent=2)
+        json.dump(payload, stream, ensure_ascii=False, indent=2)
         stream.write("\n")
 
 

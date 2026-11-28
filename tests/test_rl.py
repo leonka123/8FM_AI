@@ -70,6 +70,26 @@ class NetworkTests(unittest.TestCase):
         np.testing.assert_allclose(net.wv, loaded.wv)
         self.assertEqual(loaded.metadata["note"], "roundtrip")
 
+    def test_compact_export_is_smaller_and_accurate(self):
+        net = create_network(seed=9, hidden1=128, hidden2=64, action_hidden=64)
+        with tempfile.TemporaryDirectory() as directory:
+            pretty = Path(directory) / "pretty.json"
+            compact = Path(directory) / "compact.json"
+            save_rl(net, pretty)
+            save_rl(net, compact, compact=True)
+            loaded = load_rl(compact)
+            self.assertLess(compact.stat().st_size, pretty.stat().st_size)
+        for attribute in ("W1", "b1", "W2", "b2", "Wa", "ba", "Wp", "wv"):
+            np.testing.assert_allclose(
+                getattr(net, attribute),
+                getattr(loaded, attribute),
+                rtol=0.0,
+                atol=1e-5,
+            )
+        np.testing.assert_allclose(net.bp, loaded.bp, rtol=0.0, atol=1e-5)
+        np.testing.assert_allclose(net.bv, loaded.bv, rtol=0.0, atol=1e-5)
+        self.assertEqual(loaded.feature_version, net.feature_version)
+
     def test_feature_version_layouts_roundtrip(self):
         for version in (1, 2, 3, 4):
             net = create_network(seed=version, feature_version=version)
