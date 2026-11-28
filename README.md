@@ -80,7 +80,7 @@
 - [Скачать](#скачать) · [Подключение Telegram](#подключение-telegram-пошагово) · [Требования](#требования)
 - [Десктоп-приложение (окно + трей)](#десктоп-приложение-окно--трей) · [Ресурсы в пассивном режиме](#ресурсы-в-пассивном-режиме) · [Сборка `.exe`](#сборка-exe-windows)
 - [Автовыбор хода в Telegram](#автовыбор-хода-в-telegram-lu_luna) · [Игра в терминале](#игра-в-терминале)
-- [Модель lu_luna](#модель-lu_luna) · [Модель lu_sol (Kaggle)](#модель-lu_sol-kaggle) · [Модель lu_astra (Kaggle)](#модель-lu_astra-kaggle) · [Ансамбль моделей](#ансамбль-моделей) · [RL-политика](#rl-политика)
+- [Модель lu_luna](#модель-lu_luna) · [Модель lu_sol (Kaggle)](#модель-lu_sol-kaggle) · [Модель lu_astra (Kaggle)](#модель-lu_astra-kaggle) · [Обучение на Google Colab](#обучение-на-google-colab) · [Ансамбль моделей](#ансамбль-моделей) · [RL-политика](#rl-политика)
 - [Тесты](#тесты) · [Ограничения](#ограничения) · [Лицензия](#лицензия)
 
 ## Что внутри
@@ -396,6 +396,26 @@ python kaggle/train_lu_astra.py --work-dir /kaggle/working --total-updates 15000
 ```
 
 Готовый ноутбук — `kaggle/lu_astra-training.ipynb`, пошаговая инструкция — `kaggle/README.md`, дизайн — `docs/lu_astra_design.md`. Драйвер возобновляемый: если сессия кончилась, подключите Output прошлого прогона как Kaggle Dataset (ячейка `resume` скопирует чекпоинты в `/kaggle/working`), и обучение продолжится с того же глобального шага с монотонным расписанием learning rate/энтропии.
+
+### Обучение на Google Colab
+
+Kaggle не единственный вариант. Для Colab есть отдельный ноутбук `colab/lu_astra-training-colab.ipynb`; его отличие — чекпоинты пишутся на **Google Drive** (`MyDrive/8FM_AI/lu_astra`), а не во временный `/content`, поэтому прогон переживает отключение рантайма.
+
+```text
+1. Откройте colab/lu_astra-training-colab.ipynb в Colab.
+2. Runtime → Change runtime type → T4 GPU (L4/A100 быстрее, если доступны).
+3. Выполните ячейки по порядку: GPU-проверка → mount Drive → clone → CONFIG → обучение.
+4. При обрыве сессии просто запустите ноутбук заново: драйвер сам продолжит
+   с lu_astra-latest.json + driver_state.json на Drive.
+```
+
+`time_budget_seconds` задайте под свой тариф: `12600` (3.5 ч) для Free, до `36000` (10 ч) для Pro. Драйвер останавливается сам до жёсткого лимита Colab и сохраняет чекпоинт. Если обучение уже идёт через MCP, тот же драйвер можно запускать напрямую:
+
+```powershell
+python kaggle/train_lu_astra.py --repo /content/8FM_AI --work-dir "/content/drive/MyDrive/8FM_AI/lu_astra" --total-updates 15000 --time-budget-seconds 12600
+```
+
+MCP-сервер Colab для OpenCode настраивается один раз: `uv sync` в `anluin/colab-mcp`, `colab-mcp auth` (интерактивный OAuth) и запись сервера `colab` в `~/.config/opencode/opencode.json`.
 
 `lu_astra.json` сохраняется только из чекпоинта, который **обыграл `lu_sol`** по head-to-head. Если ни один чекпоинт ещё не прошёл гейт, сохраняется лучший по счёту кандидат — но метрика `head_to_head_gate_passed` в `lu_astra-metrics.json` явно покажет, что цель ещё не достигнута; тогда просто продолжите обучение.
 
