@@ -417,6 +417,23 @@ python kaggle/train_lu_astra.py --repo /content/8FM_AI --work-dir "/content/driv
 
 MCP-сервер Colab для OpenCode настраивается один раз: `uv sync` в `anluin/colab-mcp`, `colab-mcp auth` (интерактивный OAuth) и запись сервера `colab` в `~/.config/opencode/opencode.json`.
 
+### Продолжение на Kaggle
+
+Когда Colab-лимитов не хватает, прогон переносится на Kaggle без потери прогресса:
+
+```powershell
+# 1. упаковать локальные чекпоинты в датасет (модели компактятся автоматически)
+python -X utf8 tools/package_kaggle_checkpoint.py
+
+# 2. загрузить папку kaggle_upload/lu-astra-checkpoint как Kaggle Dataset
+#    (Datasets -> New Dataset -> Upload), имя lu-astra-checkpoint
+
+# 3. открыть kaggle/lu_astra-continue.ipynb, включить Internet + GPU T4 x2,
+#    присоединить датасет и выполнить ячейки по порядку
+```
+
+`kaggle/lu_astra-continue.ipynb` не начинает с нуля: он копирует `lu_astra-latest.json` + `driver_state.json` из `/kaggle/input` в `/kaggle/working` и продолжает с того же глобального шага. Во второй фазе усилен живой чемпион (`champion_league_weight=0.45`) и h2h-проверка (150 игр). После обучения модель сохраняется компактно и проверяется гейт против `lu_sol`.
+
 `lu_astra.json` сохраняется только из чекпоинта, который **обыграл `lu_sol`** по head-to-head. Если ни один чекпоинт ещё не прошёл гейт, сохраняется лучший по счёту кандидат — но метрика `head_to_head_gate_passed` в `lu_astra-metrics.json` явно покажет, что цель ещё не достигнута; тогда просто продолжите обучение.
 
 Артефакты: `lu_astra.json` (лучшая модель), `lu_astra-latest.json` (для продолжения), `lu_astra-metrics.json` (метрики всех чанков), `driver_state.json` и `checkpoints/`.

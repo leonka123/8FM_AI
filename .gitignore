@@ -19,3 +19,7 @@ outputfromkaggle/
 # Cloud training artifacts (checkpoints are large, keep local)
 artifacts/
 
+
+# Packaged Kaggle dataset uploads
+kaggle_upload/
+
