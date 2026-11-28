@@ -30,6 +30,7 @@ DEFAULT_MODELS: dict[str, str] = {
     "luna": "models/lu_luna.json",
     "sol": "models/lu_sol.json",
     "astra": "models/lu_astra.json",
+    "cosmos": "models/lu_cosmos.json",
     "supervised": "models/classic-policy.json",
     "greedy": "",
     "rl_classic": "models/classic-rl.json",

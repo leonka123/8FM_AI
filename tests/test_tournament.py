@@ -1,6 +1,7 @@
 """Tests for the tournament engine."""
 
 from __future__ import annotations
+from collections import Counter
 from pathlib import Path
 
 from eightfm.tournament import (
@@ -14,9 +15,28 @@ from eightfm.tournament import (
 )
 
 
+def _existing_models() -> dict[str, str]:
+    return {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+
+
+def _expected_seat_counts(
+    names: tuple[str, ...], player_counts: tuple[int, ...], games: int
+) -> Counter:
+    """Exact number of games each participant plays, taken from the seat plan.
+
+    A naive ``games * player_count // participants`` is only right when the
+    split divides evenly; the seat plan is the source of truth.
+    """
+    counts: Counter = Counter()
+    for player_count in player_counts:
+        for game_index in range(games):
+            counts.update(build_seat_plan(player_count, game_index, names))
+    return counts
+
+
 def test_build_participants_loads_all_policies() -> None:
     # Only test with models that exist
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
     participants = build_participants(
         names=existing_names,
@@ -80,12 +100,13 @@ def test_seat_plan_deterministic() -> None:
 def test_tournament_every_policy_500_games() -> None:
     # Quick test with fewer games per player count
     # Only use existing models
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
 
+    player_counts = (3, 4, 5)
     report = run_tournament(
         games_per_player_count=10,
-        player_counts=(3, 4, 5),
+        player_counts=player_counts,
         seed_base=999999,
         seed=1,
         names=existing_names,
@@ -95,24 +116,24 @@ def test_tournament_every_policy_500_games() -> None:
     # 3 player counts × 10 games = 30 total games
     assert report["games"] == 30
     assert report["games_per_player_count"] == 10
-    assert report["player_counts"] == [3, 4, 5]
+    assert report["player_counts"] == list(player_counts)
 
-    # Each policy gets: 3p→10*3/n, 4p→10*4/n, 5p→10*5/n games
-    n = len(existing_names)
-    expected_total = (10 * 3 // n) + (10 * 4 // n) + (10 * 5 // n)
+    # Every participant plays exactly the seats the plan assigns it.
+    expected = _expected_seat_counts(existing_names, player_counts, 10)
     for name in existing_names:
         entry = report["participants"][name]
-        assert entry["games"] == expected_total, f"{name}: {entry['games']} != {expected_total}"
+        assert entry["games"] == expected[name], f"{name}: {entry['games']} != {expected[name]}"
 
 
 def test_tournament_full_distribution() -> None:
     # Only use existing models
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
 
+    player_counts = (3, 4, 5, 6, 7)
     report = run_tournament(
         games_per_player_count=100,
-        player_counts=(3, 4, 5, 6, 7),
+        player_counts=player_counts,
         seed_base=120000,
         seed=0,
         names=existing_names,
@@ -120,36 +141,33 @@ def test_tournament_full_distribution() -> None:
     )
 
     assert report["games"] == 500
-    n = len(existing_names)
-    # Each policy: 3*60 + 4*80 + 5*100 + 6*120 + 7*140 all divided by N
-    expected = 500 * 5 // n  # Since total games = 500 * 5 / n per policy
+    expected = _expected_seat_counts(existing_names, player_counts, 100)
     for name in existing_names:
         entry = report["participants"][name]
-        assert entry["games"] == expected, f"{name}: {entry['games']} != {expected}"
+        assert entry["games"] == expected[name], f"{name}: {entry['games']} != {expected[name]}"
 
 
 def test_tournament_per_player_count_distribution() -> None:
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
 
+    player_counts = (3, 4, 5, 6, 7)
     report = run_tournament(
         games_per_player_count=100,
-        player_counts=(3, 4, 5, 6, 7),
+        player_counts=player_counts,
         seed_base=120000,
         seed=0,
         names=existing_names,
         models=existing_models,
     )
 
-    # Check per-player-count game counts
-    n = len(existing_names)
-    expected_per_pc = {3: 100*3//n, 4: 100*4//n, 5: 100*5//n, 6: 100*6//n, 7: 100*7//n}
-    for name in existing_names:
-        for pc in (3, 4, 5, 6, 7):
-            entry = report["by_player_count"][str(pc)][name]
-            expected = expected_per_pc[pc]
-            assert entry["games"] == expected, (
-                f"{name} at {pc}p: {entry['games']} != {expected}"
+    # Check per-player-count game counts against the exact seat plan.
+    for player_count in player_counts:
+        expected = _expected_seat_counts(existing_names, (player_count,), 100)
+        for name in existing_names:
+            entry = report["by_player_count"][str(player_count)][name]
+            assert entry["games"] == expected[name], (
+                f"{name} at {player_count}p: {entry['games']} != {expected[name]}"
             )
 
 
@@ -165,7 +183,7 @@ def test_tournament_no_duplicate_participants_in_same_game_under_5() -> None:
 
 def test_tournament_deterministic_seeds() -> None:
     # Same seeds should produce identical results
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
     report1 = run_tournament(
         games_per_player_count=5,
@@ -188,7 +206,7 @@ def test_tournament_deterministic_seeds() -> None:
 
 
 def test_tournament_different_seeds_different_results() -> None:
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
     report1 = run_tournament(
         games_per_player_count=5,
@@ -217,7 +235,7 @@ def test_tournament_different_seeds_different_results() -> None:
 
 
 def test_summarize_tournament_empty() -> None:
-    existing_models = {k: v for k, v in DEFAULT_MODELS.items() if v == "" or Path(v).exists()}
+    existing_models = _existing_models()
     existing_names = tuple(existing_models.keys())
     report = summarize_tournament(
         records=[],
