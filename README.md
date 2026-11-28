@@ -474,15 +474,18 @@ python -X utf8 -m eightfm tournament --participants luna,sol,astra,supervised,gr
 | учитель BC | комбо-политика | **`lu_astra`** |
 | warm start | 20000 игр, 20 эпох | **8000 игр, 6 эпох** |
 | живой чемпион в лиге | `lu_sol`, вес 0.35 | **`lu_astra`, вес 0.4** |
-| гейт отбора | обыграть `lu_sol` | **обыграть `lu_astra`** |
+| дополнительные живые соперники | — | **`lu_sol` + `lu_luna`, вес 0.15** (разные стили, чтобы не затачиваться под один) |
+| гейт отбора | обыграть `lu_sol` | **обыграть `lu_astra` с запасом ≥ 0.02 над шансом** (300 партий на состав) |
 | LR / entropy | 3e-4 → 5e-6 / 0.03 → 0.001 | 2e-4 → 4e-6 / 0.02 → 0.0008 |
 | seed | 82026 | 82027 |
+
+Гейт `lu_cosmos` жёстче, чем у `lu_astra`: 100 партий на состав давали отрыв `lu_astra` всего ~0.025 над шансом (≈1.3σ), то есть проход мог быть удачей. Поэтому `lu_cosmos` играет **300 партий на состав** (1500 суммарно) и открывает гейт только при перевесе **≥ 0.02** над шансом — так выбирается чекпоинт, который действительно сильнее, а не просто повезло на выборке. Плюс к чемпионскому месту в лиге добавлены живые `lu_sol` и `lu_luna` (вес 0.15): модель видит несколько стилей, а не только тот, который должна сместить.
 
 Меньше эпох BC (`6` вместо `20`) — осознанно: при длинном warm start от сильного учителя сеть почти дословно запоминает его политику (точность 0.995, энтропия падает до 0.008), и дальше PPO почти не исследует. Короткий BC даёт хорошую стартовую точку, но оставляет пространство для собственного RL.
 
 ```powershell
 # локальный smoke-тест (секунды на CPU): v5-признаки + BC от lu_astra + гейт
-python -X utf8 -m eightfm train-lu-cosmos --updates 2 --games-per-update 8 --players 3,4 --device cpu --hidden1 64 --hidden2 32 --action-hidden 32 --warm-start-games 4 --bc-epochs 1 --eval-every 0 --checkpoint-every 0 --bc-teacher models/lu_astra.json --selection-opponent models/lu_astra.json
+python -X utf8 -m eightfm train-lu-cosmos --updates 2 --games-per-update 8 --players 3,4 --device cpu --hidden1 64 --hidden2 32 --action-hidden 32 --warm-start-games 4 --bc-epochs 1 --eval-every 0 --checkpoint-every 0 --bc-teacher models/lu_astra.json --selection-opponent models/lu_astra.json --league-opponents none
 
 # полный прогон на Kaggle GPU (≈11 ч чистого времени, возобновляемо)
 python kaggle/train_lu_cosmos.py --work-dir /kaggle/working --total-updates 12000 --time-budget-seconds 39600

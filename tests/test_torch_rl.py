@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 from eightfm.env import action_feature_size, state_feature_size
-from eightfm.rl import create_network, forward_batch, load_rl
+from eightfm.rl import create_network, forward_batch, load_rl, save_rl
 
 try:
     import torch
@@ -21,6 +21,7 @@ try:
         to_rl_network,
         torch_rl_update,
         train_lu_astra,
+        train_lu_cosmos,
         train_lu_sol_torch,
     )
 except ImportError:  # pragma: no cover - torch is optional
@@ -243,4 +244,70 @@ class TorchTrainingSmokeTests(unittest.TestCase):
             self.assertEqual(loaded.W1.shape, (state_feature_size(4), 64))
             self.assertEqual(loaded.Wa.shape, (action_feature_size(4), 32))
             self.assertEqual(metrics["backend"], "torch")
+            self.assertEqual(len(metrics["updates"]), 1)
+
+
+    def test_cosmos_preset_uses_v5_and_a_stronger_gate(self):
+        import inspect
+
+        signature = inspect.signature(train_lu_cosmos)
+        self.assertEqual(signature.parameters["feature_version"].default, 5)
+        self.assertEqual(signature.parameters["hidden1"].default, 2048)
+        self.assertEqual(signature.parameters["hidden2"].default, 1024)
+        self.assertEqual(signature.parameters["action_hidden"].default, 1024)
+        self.assertEqual(signature.parameters["head_to_head_games"].default, 300)
+        self.assertEqual(signature.parameters["head_to_head_margin"].default, 0.02)
+        self.assertEqual(signature.parameters["champion_league_weight"].default, 0.4)
+        self.assertEqual(
+            str(signature.parameters["bc_teacher_path"].default), "models/lu_astra.json"
+        )
+        self.assertIn(
+            "models/lu_sol.json", signature.parameters["league_opponent_paths"].default
+        )
+
+    def test_tiny_cosmos_training_with_league_opponent_and_margin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            rival_path = root / "rival.json"
+            save_rl(
+                create_network(
+                    seed=5, hidden1=16, hidden2=8, action_hidden=8, feature_version=3
+                ),
+                rival_path,
+            )
+            model, metrics = train_lu_cosmos(
+                updates=1,
+                games_per_update=8,
+                player_counts=(3, 4),
+                seed=2,
+                warm_start_games=4,
+                bc_epochs=1,
+                hidden1=64,
+                hidden2=32,
+                action_hidden=32,
+                eval_every=1,
+                eval_games=1,
+                head_to_head_games=1,
+                head_to_head_margin=0.02,
+                selection_opponent_path=rival_path,
+                bc_teacher_path=None,
+                league_opponent_paths=(rival_path,),
+                league_opponent_weight=0.2,
+                checkpoint_every=0,
+                checkpoint_dir=None,
+                output=root / "lu_cosmos.json",
+                latest_path=root / "lu_cosmos-latest.json",
+                metrics_path=root / "lu_cosmos-metrics.json",
+                plot_path=None,
+                verbose=False,
+            )
+            self.assertTrue((root / "lu_cosmos.json").exists())
+            loaded = load_rl(root / "lu_cosmos.json")
+            self.assertEqual(loaded.feature_version, 5)
+            self.assertEqual(loaded.W1.shape, (state_feature_size(5), 64))
+            self.assertEqual(loaded.Wa.shape, (action_feature_size(5), 32))
+            config = metrics["config"]
+            self.assertEqual(config["head_to_head_margin"], 0.02)
+            self.assertEqual(config["league_opponent_paths"], [str(rival_path)])
+            self.assertEqual(config["league_opponent_weight"], 0.2)
             self.assertEqual(len(metrics["updates"]), 1)

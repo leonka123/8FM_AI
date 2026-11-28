@@ -109,6 +109,77 @@ def _merge_metrics(target: Path, chunk: dict, global_start: int) -> None:
     )
 
 
+def _diagnose(chunk_metrics: dict, combined_path: Path) -> None:
+    """Print a cheap overfit/collapse diagnostic after a chunk.
+
+    Mirrors the important checks of ``tools/overfit_check.py`` without needing
+    the model on disk: behaviour-cloning collapse, entropy collapse and the
+    train-vs-held-out score gap.
+    """
+    warm = chunk_metrics.get("warm_start") or {}
+    if warm and float(warm.get("bc_accuracy", 0.0)) > 0.98:
+        print(
+            f"[diag] WARNING: BC accuracy {float(warm['bc_accuracy']):.3f} over "
+            f"{float(warm.get('bc_epochs', 0)):.0f} epochs - the teacher is almost "
+            "memorised; PPO may barely explore."
+        )
+    updates = chunk_metrics.get("updates", [])
+    if updates:
+        tail = updates[-20:]
+        train_score = sum(float(u.get("mean_score", 0.0)) for u in tail) / len(tail)
+        entropy_end = float(updates[-1].get("entropy", 0.0))
+        evaluations = chunk_metrics.get("evaluations", [])
+        if evaluations:
+            eval_score = float(evaluations[-1].get("summary", {}).get("mean_score", 0.0))
+            gap = train_score - eval_score
+            flag = "WARNING" if gap > 6.0 else ("watch" if gap > 3.0 else "ok")
+            print(
+                f"[diag] score train {train_score:.1f} vs eval {eval_score:.1f} "
+                f"(gap {gap:+.1f}) - {flag}"
+            )
+            summary = evaluations[-1].get("summary", {})
+            if "head_to_head_win_rate" in summary:
+                passed = summary.get("head_to_head_gate_passed")
+                margin = float(summary.get("head_to_head_gate_margin", 0.0))
+                print(
+                    f"[diag] h2h {float(summary['head_to_head_win_rate']):.3f} vs "
+                    f"chance {float(summary['head_to_head_chance']):.3f} "
+                    f"(need +{margin:.3f}); gate {'PASS' if passed else 'not yet'}"
+                )
+        if entropy_end < 0.01 and len(updates) > 50:
+            print(
+                f"[diag] WARNING: entropy {entropy_end:.4f} - policy may be "
+                "committing to one line and losing exploration."
+            )
+
+
+def _numpy_sanity(model_path: Path, games: int = 2) -> bool:
+    """Run the exported checkpoint through the NumPy deployment path.
+
+    This catches export/format breakage and gross torch-vs-NumPy divergence
+    that the torch-only training loop would never notice.
+    """
+    if not model_path.exists():
+        return True
+    try:
+        from eightfm.baselines import GreedyPolicy
+        from eightfm.rl import RLGreedyPolicy, load_rl
+        from eightfm.rl_train import evaluate_controlled_seat
+
+        network = load_rl(model_path)
+        report = evaluate_controlled_seat(
+            4, RLGreedyPolicy(network), GreedyPolicy(seed=31), games
+        )
+        print(
+            f"[diag] numpy sanity OK: v{network.feature_version} "
+            f"state {network.W1.shape[0]}, {games} games -> score {report.mean_score:.1f}"
+        )
+        return True
+    except Exception as error:  # noqa: BLE001 - diagnostic must never abort training
+        print(f"[diag] WARNING: NumPy sanity check failed: {error}")
+        return False
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Resumable training driver for the 'lu_cosmos' 8FM policy."
@@ -161,10 +232,26 @@ def build_parser() -> argparse.ArgumentParser:
         help="Champion checkpoint the best model must beat ('none' to disable)",
     )
     parser.add_argument(
+        "--head-to-head-margin", type=float, default=0.02,
+        help=(
+            "Required win-rate edge over chance for the champion gate to open; "
+            "guards against selecting a lucky checkpoint"
+        ),
+    )
+    parser.add_argument(
+        "--league-opponents",
+        default="models/lu_sol.json,models/lu_luna.json",
+        help=(
+            "Comma-separated prefix-nested RLNetwork paths used as extra live "
+            "league seats ('none' to disable); missing files are skipped at runtime"
+        ),
+    )
+    parser.add_argument("--league-opponent-weight", type=float, default=0.15)
+    parser.add_argument(
         "--bc-teacher", default="models/lu_astra.json",
         help="Frozen checkpoint used as the behaviour-cloning teacher ('none' for combo)",
     )
-    parser.add_argument("--head-to-head-games", type=int, default=100)
+    parser.add_argument("--head-to-head-games", type=int, default=300)
     parser.add_argument("--eval-every", type=int, default=100)
     parser.add_argument("--eval-games", type=int, default=50)
 
@@ -256,6 +343,12 @@ def main(argv: list[str] | None = None) -> int:
 
     selection_opponent = _resolve(args.selection_opponent)
     bc_teacher = _resolve(args.bc_teacher)
+    league_opponents = [
+        _resolve(item.strip())
+        for item in (args.league_opponents or "").split(",")
+        if item.strip() and item.strip().lower() != "none"
+    ]
+    league_opponents = [path for path in league_opponents if path]
 
     state = _load_state(state_path)
     global_step = int(state.get("global_step", 0))
@@ -280,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f" games/update : {args.games_per_update}")
     print(f" bc teacher   : {bc_teacher or 'combo'}")
     print(f" champion liga: {args.champion_league_weight} vs {selection_opponent or 'none'}")
+    print(f" league extras: {', '.join(league_opponents) or 'none'} (weight {args.league_opponent_weight})")
+    print(f" gate margin  : +{args.head_to_head_margin:.3f} over chance ({args.head_to_head_games} games/seat)")
     print(f" time budget  : {args.time_budget_seconds or '∞'} s")
     print("=" * 68)
 
@@ -339,6 +434,9 @@ def main(argv: list[str] | None = None) -> int:
             selection_opponent_path=selection_opponent,
             bc_teacher_path=bc_teacher,
             head_to_head_games=args.head_to_head_games,
+            head_to_head_margin=args.head_to_head_margin,
+            league_opponent_paths=league_opponents,
+            league_opponent_weight=args.league_opponent_weight,
             hidden1=args.hidden1,
             hidden2=args.hidden2,
             action_hidden=args.action_hidden,
@@ -374,6 +472,11 @@ def main(argv: list[str] | None = None) -> int:
         state["best_score"] = best_score
         _save_state(state_path, state)
         _merge_metrics(combined_metrics_path, metrics, global_step - chunk)
+        _diagnose(metrics, combined_metrics_path)
+
+        # End-to-end deployment check on the freshly written best checkpoint.
+        if best_score > float("-inf") and best_path.exists():
+            _numpy_sanity(best_path)
 
         print(
             f"[driver] progress {global_step}/{args.total_updates} "

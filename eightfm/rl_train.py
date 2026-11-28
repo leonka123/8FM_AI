@@ -657,6 +657,7 @@ def evaluate_rl(
     include_combo: bool = True,
     selection_opponent: RLNetwork | None = None,
     head_to_head_games: int = 20,
+    head_to_head_margin: float = 0.0,
 ) -> dict[str, Any]:
     candidate = RLGreedyPolicy(net)
     report: dict[str, Any] = {"players": {}, "summary": {}}
@@ -721,8 +722,9 @@ def evaluate_rl(
             else 0.0
         )
         report["summary"]["head_to_head_gate_passed"] = bool(
-            head_to_head["win_rate"] > head_to_head["chance"]
+            head_to_head["win_rate"] > head_to_head["chance"] + head_to_head_margin
         )
+        report["summary"]["head_to_head_gate_margin"] = float(head_to_head_margin)
     report["summary"]["greedy_win_rate"] = float(np.mean(greedy_win)) if greedy_win else 0.0
     if combo_win:
         report["summary"]["combo_win_rate"] = float(np.mean(combo_win))
@@ -779,7 +781,8 @@ def _goal_composite_score(report: dict[str, Any]) -> float:
         return base
     head_to_head = float(head_to_head)
     edge = max(-1.0, min(1.0, (head_to_head - chance) / chance))
-    gate = 1.0 if head_to_head > chance else 0.0
+    margin = float(summary.get("head_to_head_gate_margin", 0.0))
+    gate = 1.0 if head_to_head > chance + margin else 0.0
     # Hard gate first, then the 60-point objective, with the size of the
     # head-to-head edge as a tie-breaker that rewards a clearer margin.
     return 100.0 * gate + base + 0.5 * edge

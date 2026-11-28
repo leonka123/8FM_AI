@@ -179,6 +179,31 @@ class SelectionTests(unittest.TestCase):
         )
         self.assertGreater(_goal_composite_score(large), _goal_composite_score(small))
 
+    def test_gate_margin_requires_a_real_edge(self):
+        # chance is 0.25; a margin of 0.02 means 0.26 must NOT open the gate.
+        marginal = self._report(
+            mean_score=75.0, success=0.9, win=0.9, combo=0.9,
+            h2h=0.26, chance=0.25,
+        )
+        marginal["summary"]["head_to_head_gate_margin"] = 0.02
+        clear = self._report(
+            mean_score=45.0, success=0.2, win=0.4, combo=0.4,
+            h2h=0.29, chance=0.25,
+        )
+        clear["summary"]["head_to_head_gate_margin"] = 0.02
+        self.assertGreater(_goal_composite_score(clear), _goal_composite_score(marginal))
+
+    def test_without_margin_small_edge_still_passes(self):
+        marginal = self._report(
+            mean_score=75.0, success=0.9, win=0.9, combo=0.9,
+            h2h=0.26, chance=0.25,
+        )
+        loser = self._report(
+            mean_score=80.0, success=1.0, win=1.0, combo=1.0,
+            h2h=0.24, chance=0.25,
+        )
+        self.assertGreater(_goal_composite_score(marginal), _goal_composite_score(loser))
+
     def test_no_head_to_head_falls_back_to_goal_score(self):
         report = self._report(
             mean_score=60.0, success=1.0, win=1.0, combo=1.0,

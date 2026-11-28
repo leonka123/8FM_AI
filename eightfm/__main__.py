@@ -329,7 +329,17 @@ def main() -> int:
     lu_cosmos_parser.add_argument("--eval-every", type=int, default=100)
     lu_cosmos_parser.add_argument("--eval-games", type=int, default=50)
     lu_cosmos_parser.add_argument("--eval-seed-base", type=int, default=50000)
-    lu_cosmos_parser.add_argument("--head-to-head-games", type=int, default=100)
+    lu_cosmos_parser.add_argument("--head-to-head-games", type=int, default=300)
+    lu_cosmos_parser.add_argument(
+        "--head-to-head-margin", type=float, default=0.02,
+        help="Required win-rate edge over chance for the champion gate to open",
+    )
+    lu_cosmos_parser.add_argument(
+        "--league-opponents", default="models/lu_sol.json,models/lu_luna.json",
+        help="Comma-separated prefix-nested RLNetwork paths for live league seats "
+             "('none' to disable); missing files are skipped",
+    )
+    lu_cosmos_parser.add_argument("--league-opponent-weight", type=float, default=0.15)
     lu_cosmos_parser.add_argument(
         "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5),
         help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default)",
@@ -809,6 +819,11 @@ def main() -> int:
             bc_teacher_path = args.bc_teacher
             if not bc_teacher_path or bc_teacher_path.lower() == "none":
                 bc_teacher_path = None
+            league_opponents = [
+                item.strip()
+                for item in (args.league_opponents or "").split(",")
+                if item.strip() and item.strip().lower() != "none"
+            ]
             warm_start_games = 0 if args.resume else args.warm_start_games
             checkpoint_dir = args.checkpoint_dir
             if not checkpoint_dir or checkpoint_dir.lower() == "none":
@@ -848,6 +863,9 @@ def main() -> int:
                 selection_opponent_path=selection_opponent_path,
                 bc_teacher_path=bc_teacher_path,
                 head_to_head_games=args.head_to_head_games,
+                head_to_head_margin=args.head_to_head_margin,
+                league_opponent_paths=league_opponents,
+                league_opponent_weight=args.league_opponent_weight,
                 checkpoint_every=args.checkpoint_every,
                 checkpoint_dir=checkpoint_dir,
                 hidden1=args.hidden1,

@@ -50,6 +50,10 @@ from .torch_env import (
 CHAMPION_OPPONENT_ID = 1000
 
 
+# Reserved id range for extra, explicitly supplied live league opponents.
+LEAGUE_OPPONENT_ID_BASE = 2000
+
+
 # ---------------------------------------------------------------------------
 # Network
 
@@ -940,8 +944,11 @@ def train_rl_torch(
     snapshot_pool_size: int = 12,
     snapshot_weight: float = 0.3,
     champion_league_weight: float = 0.0,
+    league_opponent_paths: Sequence[str | Path] = (),
+    league_opponent_weight: float = 0.15,
     selection_opponent_path: str | Path | None = "models/classic-rl.json",
     head_to_head_games: int = 40,
+    head_to_head_margin: float = 0.0,
     checkpoint_every: int = 25,
     checkpoint_dir: str | Path | None = "models/lu_sol-checkpoints",
     hidden1: int = 512,
@@ -1033,7 +1040,11 @@ def train_rl_torch(
             "snapshot_pool_size": snapshot_pool_size,
             "snapshot_weight": snapshot_weight,
             "champion_league_weight": champion_league_weight,
+            "league_opponent_paths": [str(path) for path in league_opponent_paths],
+            "league_opponent_weight": league_opponent_weight,
             "selection_opponent_path": str(selection_opponent_path),
+            "head_to_head_games": head_to_head_games,
+            "head_to_head_margin": head_to_head_margin,
             "hidden1": hidden1,
             "hidden2": hidden2,
             "action_hidden": action_hidden,
@@ -1108,6 +1119,38 @@ def train_rl_torch(
         champion_model.to(device).eval()
         champion_policy = BatchedNetPolicy(champion_model, greedy=True)
 
+    # Additional live league opponents give the learner a mixture of styles
+    # instead of a single rival, which keeps it from over-fitting to the exact
+    # policy it must dethrone.  Each must be a prefix-nested RLNetwork.
+    extra_league_policies: list[tuple[int, BatchedNetPolicy]] = []
+    for offset, path in enumerate(league_opponent_paths):
+        if league_opponent_weight <= 0.0:
+            break
+        candidate_path = Path(path)
+        if not candidate_path.exists():
+            if verbose:
+                print(f"[league] skipping missing opponent: {candidate_path}")
+            continue
+        rival_network = load_rl(candidate_path)
+        if (
+            state_feature_size(rival_network.feature_version)
+            > state_feature_size(feature_version)
+            or action_feature_size(rival_network.feature_version)
+            > action_feature_size(feature_version)
+        ):
+            if verbose:
+                print(f"[league] skipping {candidate_path}: feature layout is not a prefix")
+            continue
+        rival_model = TorchActorCritic.from_rl_network(
+            rival_network, seed=seed + 201 + offset
+        )
+        rival_model.to(device).eval()
+        extra_league_policies.append(
+            (LEAGUE_OPPONENT_ID_BASE + offset, BatchedNetPolicy(rival_model, greedy=True))
+        )
+        if verbose:
+            print(f"[league] live opponent: {candidate_path} (weight {league_opponent_weight})")
+
     optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
     snapshots: list[TorchActorCritic] = []
     best_score = float("-inf")
@@ -1141,6 +1184,10 @@ def train_rl_torch(
             opponents[CHAMPION_OPPONENT_ID] = champion_policy
             opponent_ids.append(CHAMPION_OPPONENT_ID)
             opponent_weights.append(champion_league_weight)
+        for league_id, league_policy in extra_league_policies:
+            opponents[league_id] = league_policy
+            opponent_ids.append(league_id)
+            opponent_weights.append(league_opponent_weight)
 
         specs = _sample_torch_specs(
             rng, progress, games_per_update, league_fraction, opponent_ids, opponent_weights
@@ -1269,8 +1316,10 @@ def train_rl_torch(
                     else 0.0
                 )
                 summary["head_to_head_gate_passed"] = bool(
-                    head_to_head["win_rate"] > head_to_head["chance"]
+                    head_to_head["win_rate"]
+                    > head_to_head["chance"] + head_to_head_margin
                 )
+                summary["head_to_head_gate_margin"] = float(head_to_head_margin)
             eval_report["update"] = update
             metrics["evaluations"].append(eval_report)
             score = (
@@ -1479,6 +1528,19 @@ LU_COSMOS_PLACEMENT_WEIGHT = 0.3
 LU_COSMOS_SCORE_WEIGHT = 1.2
 LU_COSMOS_SUCCESS_WEIGHT = 1.5
 LU_COSMOS_MARGIN_WEIGHT = 0.4
+# A 100-games-per-seat head-to-head sample is too noisy to decide whether a
+# checkpoint truly beats the champion, so cosmos uses more games and requires a
+# real edge (not just > chance) before the hard selection gate opens.
+LU_COSMOS_HEAD_TO_HEAD_GAMES = 300
+LU_COSMOS_HEAD_TO_HEAD_MARGIN = 0.02
+# Live league rivals of different styles, so cosmos generalises instead of
+# over-fitting the single champion it must dethrone.  Format-only: any
+# prefix-nested RLNetwork works; missing files are skipped at runtime.
+LU_COSMOS_LEAGUE_OPPONENTS = (
+    "models/lu_sol.json",
+    "models/lu_luna.json",
+)
+LU_COSMOS_LEAGUE_OPPONENT_WEIGHT = 0.15
 
 
 def train_lu_astra(
@@ -1641,7 +1703,10 @@ def train_lu_cosmos(
     champion_league_weight: float = 0.4,
     selection_opponent_path: str | Path | None = "models/lu_astra.json",
     bc_teacher_path: str | Path | None = "models/lu_astra.json",
-    head_to_head_games: int = 100,
+    head_to_head_games: int = LU_COSMOS_HEAD_TO_HEAD_GAMES,
+    head_to_head_margin: float = LU_COSMOS_HEAD_TO_HEAD_MARGIN,
+    league_opponent_paths: Sequence[str | Path] = LU_COSMOS_LEAGUE_OPPONENTS,
+    league_opponent_weight: float = LU_COSMOS_LEAGUE_OPPONENT_WEIGHT,
     checkpoint_every: int = 25,
     checkpoint_dir: str | Path | None = "models/lu_cosmos-checkpoints",
     hidden1: int = 2048,
@@ -1706,6 +1771,9 @@ def train_lu_cosmos(
         selection_opponent_path=selection_opponent_path,
         bc_teacher_path=bc_teacher_path,
         head_to_head_games=head_to_head_games,
+        head_to_head_margin=head_to_head_margin,
+        league_opponent_paths=league_opponent_paths,
+        league_opponent_weight=league_opponent_weight,
         checkpoint_every=checkpoint_every,
         checkpoint_dir=checkpoint_dir,
         hidden1=hidden1,
