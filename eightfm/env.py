@@ -93,7 +93,14 @@ class StepResult:
 # one it was trained with.
 
 LATEST_FEATURE_VERSION = 3
-SUPPORTED_FEATURE_VERSIONS = (1, 2, 3, 4)
+SUPPORTED_FEATURE_VERSIONS = (1, 2, 3, 4, 5)
+
+# v5 ("cosmos") models the opponents instead of only the table.  Every extra
+# value is a deterministic function of public information that exists in both
+# the NumPy and the torch simulator (open table counts, closed totals, scores,
+# hand sizes, supplier/receiver and the undealt remainder), so no cross-head or
+# architecture change is needed and the network stays a deployable RLNetwork.
+V5_MAX_OPPONENTS = 6
 
 # Combo completion thresholds used by :class:`eightfm.baselines.ComboPolicy`.
 # The feature encoder exposes the same progress signal to the network so it
@@ -221,6 +228,63 @@ def _action_feature_names_v4_extra() -> list[str]:
     ]
 
 
+def _state_feature_names_v5_extra() -> list[str]:
+    """Opponent-modelling features (the "cosmos" layer).
+
+    Three blocks, appended after v4 so the layout stays prefix-nested:
+
+    * a per-opponent ring profile (six slots ordered by seat distance, so the
+      supplier/receiver are always identifiable) with open/closed/score,
+      combo progress, hand size and seat flags;
+    * a global opponent summary (leader gaps, denial value, contested cards,
+      the believed total holding of every opponent);
+    * a per-card belief block: how many copies of each card the opponents are
+      expected to hold, and how exposed each card is on the table.
+    """
+    names: list[str] = []
+    for slot in range(1, V5_MAX_OPPONENTS + 1):
+        names.extend((
+            f"opp{slot}_open_total",
+            f"opp{slot}_closed",
+            f"opp{slot}_score",
+            f"opp{slot}_combo_progress",
+            f"opp{slot}_combo_remaining",
+            f"opp{slot}_alexey",
+            f"opp{slot}_hand_size",
+            f"opp{slot}_is_supplier",
+            f"opp{slot}_is_receiver",
+            f"opp{slot}_ring",
+        ))
+    names.extend((
+        "opp_open_mean",
+        "opp_open_max",
+        "opp_closed_total",
+        "leader_gap",
+        "lead_gap",
+        "opp_max_combo_progress",
+        "denial_value",
+        "contested_fraction",
+        "expected_opp_hold_total",
+        "undealt_fraction",
+    ))
+    names.extend(f"expected_opp_hold:{card_id}" for card_id in CARD_IDS)
+    names.extend(f"opponent_open_max:{card_id}" for card_id in CARD_IDS)
+    return names
+
+
+def _action_feature_names_v5_extra() -> list[str]:
+    """Opponent-aware action features (the "cosmos" layer)."""
+    return [
+        "opponent_open_max_on_card",
+        "expected_opp_hold_on_card",
+        "denial_value_on_card",
+        "blocks_opponent_combo",
+        "leader_needs_card",
+        "own_minus_leader",
+        "unseen_after_play",
+    ]
+
+
 def state_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
     if version == 1:
         return _state_feature_names_v1()
@@ -238,6 +302,14 @@ def state_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
             + _state_feature_names_v2_extra()
             + _state_feature_names_v3_extra()
             + _state_feature_names_v4_extra()
+        )
+    if version == 5:
+        return (
+            _state_feature_names_v1()
+            + _state_feature_names_v2_extra()
+            + _state_feature_names_v3_extra()
+            + _state_feature_names_v4_extra()
+            + _state_feature_names_v5_extra()
         )
     raise ValueError(f"Unsupported state feature version: {version}")
 
@@ -259,6 +331,14 @@ def action_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
             + _action_feature_names_v2_extra()
             + _action_feature_names_v3_extra()
             + _action_feature_names_v4_extra()
+        )
+    if version == 5:
+        return (
+            _action_feature_names_v1()
+            + _action_feature_names_v2_extra()
+            + _action_feature_names_v3_extra()
+            + _action_feature_names_v4_extra()
+            + _action_feature_names_v5_extra()
         )
     raise ValueError(f"Unsupported action feature version: {version}")
 
@@ -744,6 +824,234 @@ def _action_features_v4_extra(obs: Observation, action: Action) -> list[float]:
     ]
 
 
+@lru_cache(maxsize=8192)
+def _v5_tables(obs: Observation) -> dict[str, object]:
+    """Public opponent-model tables shared by the v5 state/action encoders.
+
+    Everything here is derived from information that is visible to every seat
+    (open plays, closed totals, scores, seat order, the undealt remainder) plus
+    the player's own hand, so the torch simulator can reproduce it exactly.
+    """
+    n = obs.player_count
+    deck = dict(obs.deck_counts)
+    deck_total = sum(deck.values())
+    undealt = float(max(0, deck_total - 6 * n)) if obs.round_number == 1 else 0.0
+    unseen = _unseen_counts(obs)
+
+    opponents: list[list[float]] = []
+    opp_open_counts: list[Counter[str]] = []
+    opp_scores: list[float] = []
+    opp_hand_sizes: list[int] = []
+    supplier = obs.pass_supplier
+    receiver = obs.pass_receiver
+
+    for slot in range(V5_MAX_OPPONENTS):
+        ring = slot + 1
+        if ring <= n - 1:
+            index = (obs.player + ring) % n
+            plays = obs.all_plays[index]
+            opens = Counter(
+                card_id for card_id, is_closed in plays if not is_closed and card_id
+            )
+            closed = sum(1 for _, is_closed in plays if is_closed)
+            plays_in_round = max(0, len(plays) - 5 * (obs.round_number - 1))
+            hand_size = max(0, 6 - plays_in_round)
+            combo_progress, combo_remaining = _opp_combo_progress(opens)
+            score = float(obs.scores[index])
+            opponents.append([
+                float(sum(opens.values())),
+                float(closed),
+                score,
+                combo_progress,
+                combo_remaining,
+                float(opens.get("alaksiej", 0)),
+                float(hand_size),
+                1.0 if index == supplier else 0.0,
+                1.0 if index == receiver else 0.0,
+                float(ring),
+            ])
+            opp_open_counts.append(opens)
+            opp_scores.append(score)
+            opp_hand_sizes.append(hand_size)
+        else:
+            opponents.append([0.0] * 10)
+            opp_open_counts.append(Counter())
+            opp_scores.append(0.0)
+            opp_hand_sizes.append(0)
+
+    opp_hand_total = float(sum(opp_hand_sizes))
+    slots = opp_hand_total + float(obs.closed_total) + undealt
+    expected_opp_hold = {
+        card_id: (
+            unseen.get(card_id, 0) * opp_hand_total / slots if slots > 0 else 0.0
+        )
+        for card_id in CARD_IDS
+    }
+    opp_open_max = {
+        card_id: max((opens.get(card_id, 0) for opens in opp_open_counts), default=0)
+        for card_id in CARD_IDS
+    }
+
+    max_other = max(opp_scores, default=0.0)
+    leader_open: Counter[str] = Counter()
+    best = float("-inf")
+    for opens, score in zip(opp_open_counts, opp_scores):
+        if score > best:
+            best = score
+            leader_open = opens
+
+    return {
+        "opponents": opponents,
+        "max_other": max_other,
+        "opp_open_max": opp_open_max,
+        "expected_opp_hold": expected_opp_hold,
+        "leader_open": leader_open,
+        "undealt_fraction": _norm(undealt, max(1.0, deck_total)),
+    }
+
+
+def _opp_combo_progress(opens: Counter[str]) -> tuple[float, float]:
+    """Best combo progress and the remaining distance of that same combo."""
+    best_progress = 0.0
+    best_remaining = 0.0
+    for card_id, threshold in COMBO_THRESHOLDS.items():
+        count = opens.get(card_id, 0)
+        if count <= 0:
+            continue
+        progress = min(1.0, count / threshold)
+        if progress > best_progress:
+            best_progress = progress
+            best_remaining = max(0.0, threshold - count) / threshold
+    return best_progress, best_remaining
+
+
+def _state_features_v5_extra(obs: Observation) -> list[float]:
+    """Opponent-modelling state features (the "cosmos" layer)."""
+    tables = _v5_tables(obs)
+    hand = Counter(obs.hand)
+    own_open = Counter(
+        card_id for card_id, is_closed in obs.own_plays if not is_closed and card_id
+    )
+    own_score = float(obs.scores[obs.player])
+
+    result: list[float] = []
+
+    # Block A: per-opponent ring profile (10 values per slot, 6 slots).
+    for slot in range(V5_MAX_OPPONENTS):
+        (
+            open_total,
+            closed,
+            score,
+            progress,
+            remaining,
+            alexey,
+            hand_size,
+            is_supplier,
+            is_receiver,
+            ring,
+        ) = tables["opponents"][slot]
+        result.extend((
+            _norm(open_total, 5.0),
+            _norm(closed, 5.0),
+            _norm(score, 150.0),
+            progress,
+            remaining,
+            _norm(alexey, 6.0),
+            _norm(hand_size, 6.0),
+            is_supplier,
+            is_receiver,
+            ring / float(V5_MAX_OPPONENTS),
+        ))
+
+    # Block B: global opponent-model summary (10 values).
+    opp_open_totals = [tables["opponents"][slot][0] for slot in range(V5_MAX_OPPONENTS)]
+    opp_open_mean = sum(opp_open_totals) / max(1, obs.player_count - 1)
+    opp_open_max = max(opp_open_totals, default=0.0)
+    opp_closed_total = sum(
+        tables["opponents"][slot][1] for slot in range(V5_MAX_OPPONENTS)
+    )
+    max_other = tables["max_other"]
+    leader_gap = max(0.0, max_other - own_score)
+    lead_gap = max(0.0, own_score - max_other)
+    opp_max_combo_progress = max(
+        (tables["opponents"][slot][3] for slot in range(V5_MAX_OPPONENTS)),
+        default=0.0,
+    )
+
+    denial_terms: list[float] = []
+    combo_contested = 0
+    for card_id, threshold in COMBO_THRESHOLDS.items():
+        exposure = _norm(tables["opp_open_max"][card_id], threshold)
+        if hand.get(card_id, 0) >= 1:
+            denial_terms.append(exposure)
+            if tables["opp_open_max"][card_id] >= 1:
+                combo_contested += 1
+    non_combo_contested = sum(
+        1
+        for card_id in CARD_IDS
+        if card_id not in COMBO_THRESHOLDS
+        and hand.get(card_id, 0) >= 1
+        and tables["opp_open_max"][card_id] >= 1
+    )
+    contested_fraction = (combo_contested + non_combo_contested) / len(CARD_IDS)
+
+    denial_value = sum(denial_terms) / max(1, len(COMBO_THRESHOLDS))
+    expected_total = sum(tables["expected_opp_hold"].values())
+    result.extend((
+        _norm(opp_open_mean, 5.0),
+        _norm(opp_open_max, 5.0),
+        _norm(opp_closed_total, 5.0 * max(1, obs.player_count - 1)),
+        _norm(leader_gap, 150.0),
+        _norm(lead_gap, 150.0),
+        min(1.0, max(0.0, opp_max_combo_progress)),
+        min(1.0, max(0.0, denial_value)),
+        contested_fraction,
+        _norm(expected_total, 6.0 * max(1, obs.player_count - 1)),
+        tables["undealt_fraction"],
+    ))
+
+    # Block C: per-card belief and exposure (24 + 24 values).
+    for card_id in CARD_IDS:
+        result.append(_norm(tables["expected_opp_hold"].get(card_id, 0.0), 4.0))
+    for card_id in CARD_IDS:
+        result.append(_norm(tables["opp_open_max"].get(card_id, 0), 5.0))
+
+    return result
+
+
+def _action_features_v5_extra(obs: Observation, action: Action) -> list[float]:
+    """Opponent-aware action features (the "cosmos" layer)."""
+    tables = _v5_tables(obs)
+    hand = Counter(obs.hand)
+    card_id = action.card_id
+    own_score = float(obs.scores[obs.player])
+    max_other = tables["max_other"]
+
+    opp_open_max = tables["opp_open_max"].get(card_id, 0)
+    threshold = COMBO_THRESHOLDS.get(card_id)
+    holds = hand.get(card_id, 0) >= 1
+    if threshold is not None:
+        denial = _norm(opp_open_max, threshold) if holds else 0.0
+        blocks = 1.0 if (holds and opp_open_max >= threshold - 1) else 0.0
+        leader_needs = 1.0 if tables["leader_open"].get(card_id, 0) >= threshold - 1 else 0.0
+    else:
+        denial = _norm(opp_open_max, 5.0) if holds else 0.0
+        blocks = 0.0
+        leader_needs = 0.0
+
+    deck = dict(obs.deck_counts)
+    unseen = _unseen_counts(obs)
+    return [
+        _norm(opp_open_max, 5.0),
+        _norm(tables["expected_opp_hold"].get(card_id, 0.0), 4.0),
+        denial,
+        blocks,
+        leader_needs,
+        max(-1.0, min(1.0, (own_score - max_other) / 150.0)),
+        _norm(max(0, unseen.get(card_id, 0) - 1), max(1, deck.get(card_id, 1))),
+    ]
+
+
 def state_features(
     obs: Observation, version: int = LATEST_FEATURE_VERSION
 ) -> list[float]:
@@ -760,6 +1068,14 @@ def state_features(
             + _state_features_v2_extra(obs)
             + _state_features_v3_extra(obs)
             + _state_features_v4_extra(obs)
+        )
+    if version == 5:
+        return (
+            base
+            + _state_features_v2_extra(obs)
+            + _state_features_v3_extra(obs)
+            + _state_features_v4_extra(obs)
+            + _state_features_v5_extra(obs)
         )
     raise ValueError(f"Unsupported state feature version: {version}")
 
@@ -784,6 +1100,14 @@ def action_features(
             + _action_features_v2_extra(obs, action)
             + _action_features_v3_extra(obs, action)
             + _action_features_v4_extra(obs, action)
+        )
+    if version == 5:
+        return (
+            base
+            + _action_features_v2_extra(obs, action)
+            + _action_features_v3_extra(obs, action)
+            + _action_features_v4_extra(obs, action)
+            + _action_features_v5_extra(obs, action)
         )
     raise ValueError(f"Unsupported action feature version: {version}")
 

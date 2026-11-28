@@ -595,8 +595,14 @@ def collect_bc_dataset_torch(
     feature_version: int = LATEST_FEATURE_VERSION,
     device: str | torch.device = "cpu",
     batch_size: int = 256,
+    teacher_policy: Any | None = None,
 ) -> TorchBCDataset:
-    """Vectorised version of :func:`eightfm.rl.collect_bc_dataset`."""
+    """Vectorised version of :func:`eightfm.rl.collect_bc_dataset`.
+
+    ``teacher_policy`` overrides the default combo teacher with any batched
+    policy (for example a frozen stronger checkpoint); its actions label the
+    states and drive part of each trajectory.
+    """
     device = torch.device(device)
     rng = random.Random(seed)
     groups: dict[int, int] = {}
@@ -614,7 +620,7 @@ def collect_bc_dataset_torch(
             env = BatchedClassicEnv(player_count, size, device=device, seed=rng.randrange(1 << 30))
             generator = torch.Generator(device=device)
             generator.manual_seed(rng.randrange(1 << 30))
-            teacher = BatchedComboPolicy()
+            teacher = teacher_policy if teacher_policy is not None else BatchedComboPolicy()
             greedy = BatchedGreedyPolicy()
             random_policy = BatchedRandomPolicy()
             env.reset()
@@ -947,6 +953,7 @@ def train_rl_torch(
     eval_games: int = 60,
     eval_seed_base: int = 50000,
     supervised_model: Any | None = None,
+    bc_teacher_path: str | Path | None = None,
     output: str | Path = "models/lu_sol.json",
     latest_path: str | Path | None = "models/lu_sol-latest.json",
     metrics_path: str | Path = "models/lu_sol-metrics.json",
@@ -1047,12 +1054,25 @@ def train_rl_torch(
         if verbose:
             print(f"Warm start: collecting {warm_start_games} games for behaviour cloning...")
         start = time.time()
+        bc_teacher = None
+        if bc_teacher_path and Path(bc_teacher_path).exists():
+            teacher_network = load_rl(bc_teacher_path)
+            teacher_model = TorchActorCritic.from_rl_network(
+                teacher_network, seed=seed + 23
+            ).to(device).eval()
+            bc_teacher = BatchedNetPolicy(teacher_model, greedy=True)
+            if verbose:
+                print(
+                    f"Warm start teacher: {bc_teacher_path} "
+                    f"(features v{teacher_network.feature_version})"
+                )
         dataset = collect_bc_dataset_torch(
             games=warm_start_games,
             player_counts=player_counts,
             seed=seed + 17,
             feature_version=feature_version,
             device=device,
+            teacher_policy=bc_teacher,
         )
         bc_metrics = behaviour_clone_torch(
             model,
@@ -1445,6 +1465,21 @@ LU_ASTRA_SCORE_WEIGHT = 1.2
 LU_ASTRA_SUCCESS_WEIGHT = 1.5
 LU_ASTRA_MARGIN_WEIGHT = 0.4
 
+# ``lu_cosmos`` is the v5 "opponent-modelling" successor of ``lu_astra``.  It
+# keeps the exact same architecture and export format; the only difference is
+# the larger, opponent-aware feature vector (v5) and a behaviour-cloning warm
+# start distilled from ``lu_astra`` instead of the combo teacher.
+LU_COSMOS_FEATURE_VERSION = 5
+LU_COSMOS_LEARNING_RATE = 2e-4
+LU_COSMOS_LEARNING_RATE_FINAL = 4e-6
+LU_COSMOS_ENTROPY = 0.02
+LU_COSMOS_ENTROPY_FINAL = 0.0008
+LU_COSMOS_WIN_WEIGHT = 1.0
+LU_COSMOS_PLACEMENT_WEIGHT = 0.3
+LU_COSMOS_SCORE_WEIGHT = 1.2
+LU_COSMOS_SUCCESS_WEIGHT = 1.5
+LU_COSMOS_MARGIN_WEIGHT = 0.4
+
 
 def train_lu_astra(
     *,
@@ -1547,6 +1582,129 @@ def train_lu_astra(
         snapshot_weight=snapshot_weight,
         champion_league_weight=champion_league_weight,
         selection_opponent_path=selection_opponent_path,
+        head_to_head_games=head_to_head_games,
+        checkpoint_every=checkpoint_every,
+        checkpoint_dir=checkpoint_dir,
+        hidden1=hidden1,
+        hidden2=hidden2,
+        action_hidden=action_hidden,
+        feature_version=feature_version,
+        device=device,
+        eval_every=eval_every,
+        eval_games=eval_games,
+        eval_seed_base=eval_seed_base,
+        supervised_model=supervised_model,
+        output=output,
+        latest_path=latest_path,
+        metrics_path=metrics_path,
+        plot_path=plot_path,
+        resume=resume,
+        verbose=verbose,
+    )
+
+
+def train_lu_cosmos(
+    *,
+    updates: int = 15000,
+    games_per_update: int = 1024,
+    player_counts: Sequence[int] = (3, 4, 5, 6, 7),
+    seed: int = 8_2027,
+    warm_start_games: int = 8000,
+    bc_epochs: int = 6,
+    bc_batch_size: int = 1024,
+    bc_learning_rate: float = 5e-4,
+    learning_rate: float = LU_COSMOS_LEARNING_RATE,
+    learning_rate_final: float | None = LU_COSMOS_LEARNING_RATE_FINAL,
+    batch_size: int = 4096,
+    ppo_epochs: int = 6,
+    clip_ratio: float = 0.2,
+    gamma: float = 0.99,
+    gae_lambda: float = 0.95,
+    entropy_coef: float = LU_COSMOS_ENTROPY,
+    entropy_coef_final: float | None = LU_COSMOS_ENTROPY_FINAL,
+    value_coef: float = 0.5,
+    value_clip: float | None = 0.2,
+    huber_delta: float | None = 1.0,
+    target_kl: float | None = 0.02,
+    l2: float = 0.0,
+    success_threshold: float = 60.0,
+    win_weight: float = LU_COSMOS_WIN_WEIGHT,
+    placement_weight: float = LU_COSMOS_PLACEMENT_WEIGHT,
+    score_weight: float = LU_COSMOS_SCORE_WEIGHT,
+    success_weight: float = LU_COSMOS_SUCCESS_WEIGHT,
+    margin_weight: float = LU_COSMOS_MARGIN_WEIGHT,
+    goal_selection: bool = True,
+    league_fraction: float = 0.85,
+    snapshot_every: int = 15,
+    snapshot_pool_size: int = 24,
+    snapshot_weight: float = 0.15,
+    champion_league_weight: float = 0.4,
+    selection_opponent_path: str | Path | None = "models/lu_astra.json",
+    bc_teacher_path: str | Path | None = "models/lu_astra.json",
+    head_to_head_games: int = 100,
+    checkpoint_every: int = 25,
+    checkpoint_dir: str | Path | None = "models/lu_cosmos-checkpoints",
+    hidden1: int = 2048,
+    hidden2: int = 1024,
+    action_hidden: int = 1024,
+    feature_version: int = LU_COSMOS_FEATURE_VERSION,
+    device: str | torch.device | None = "auto",
+    eval_every: int = 100,
+    eval_games: int = 50,
+    eval_seed_base: int = 50000,
+    supervised_model: Any | None = None,
+    output: str | Path = "models/lu_cosmos.json",
+    latest_path: str | Path | None = "models/lu_cosmos-latest.json",
+    metrics_path: str | Path = "models/lu_cosmos-metrics.json",
+    plot_path: str | Path | None = "plots/lu_cosmos-training.png",
+    resume: str | Path | None = None,
+    verbose: bool = True,
+) -> tuple[TorchActorCritic, dict[str, Any]]:
+    """Train ``lu_cosmos``: the v5 opponent-modelling policy.
+
+    Same engine, architecture and export path as ``lu_astra``.  The model sees
+    the v5 feature layout (348 state / 49 action values: a per-opponent ring
+    profile, a global opponent summary and a per-card belief block), is warm
+    started by behaviour cloning from ``lu_astra`` and then plays ``lu_astra``
+    live in the league and as the head-to-head selector it must beat.
+    """
+    return train_rl_torch(
+        updates=updates,
+        games_per_update=games_per_update,
+        player_counts=player_counts,
+        seed=seed,
+        warm_start_games=warm_start_games,
+        bc_epochs=bc_epochs,
+        bc_batch_size=bc_batch_size,
+        bc_learning_rate=bc_learning_rate,
+        learning_rate=learning_rate,
+        learning_rate_final=learning_rate_final,
+        batch_size=batch_size,
+        ppo_epochs=ppo_epochs,
+        clip_ratio=clip_ratio,
+        gamma=gamma,
+        gae_lambda=gae_lambda,
+        entropy_coef=entropy_coef,
+        entropy_coef_final=entropy_coef_final,
+        value_coef=value_coef,
+        value_clip=value_clip,
+        huber_delta=huber_delta,
+        target_kl=target_kl,
+        l2=l2,
+        success_threshold=success_threshold,
+        win_weight=win_weight,
+        placement_weight=placement_weight,
+        score_weight=score_weight,
+        success_weight=success_weight,
+        margin_weight=margin_weight,
+        goal_selection=goal_selection,
+        league_fraction=league_fraction,
+        snapshot_every=snapshot_every,
+        snapshot_pool_size=snapshot_pool_size,
+        snapshot_weight=snapshot_weight,
+        champion_league_weight=champion_league_weight,
+        selection_opponent_path=selection_opponent_path,
+        bc_teacher_path=bc_teacher_path,
         head_to_head_games=head_to_head_games,
         checkpoint_every=checkpoint_every,
         checkpoint_dir=checkpoint_dir,

@@ -294,6 +294,68 @@ def main() -> int:
     lu_astra_parser.add_argument("--plot", default="plots/lu_astra-training.png")
     lu_astra_parser.add_argument("--resume", help="Continue from a lu_astra RLNetwork JSON checkpoint")
 
+    lu_cosmos_parser = subparsers.add_parser(
+        "train-lu-cosmos",
+        help="Train lu_cosmos, the v5 opponent-modelling policy (astra teacher, v5 features)",
+    )
+    lu_cosmos_parser.add_argument("--updates", type=int, default=15000)
+    lu_cosmos_parser.add_argument("--games-per-update", type=int, default=1024)
+    lu_cosmos_parser.add_argument("--batch-size", type=int, default=4096)
+    lu_cosmos_parser.add_argument("--ppo-epochs", type=int, default=6)
+    lu_cosmos_parser.add_argument("--learning-rate", type=float, default=2e-4)
+    lu_cosmos_parser.add_argument("--learning-rate-final", type=float, default=4e-6)
+    lu_cosmos_parser.add_argument("--entropy-coef", type=float, default=0.02)
+    lu_cosmos_parser.add_argument("--entropy-coef-final", type=float, default=0.0008)
+    lu_cosmos_parser.add_argument("--clip-ratio", type=float, default=0.2)
+    lu_cosmos_parser.add_argument("--gae-lambda", type=float, default=0.95)
+    lu_cosmos_parser.add_argument("--gamma", type=float, default=0.99)
+    lu_cosmos_parser.add_argument("--target-kl", type=float, default=0.02)
+    lu_cosmos_parser.add_argument("--value-clip", type=float, default=0.2)
+    lu_cosmos_parser.add_argument("--huber-delta", type=float, default=1.0)
+    lu_cosmos_parser.add_argument("--win-weight", type=float, default=1.0)
+    lu_cosmos_parser.add_argument("--placement-weight", type=float, default=0.3)
+    lu_cosmos_parser.add_argument("--score-weight", type=float, default=1.2)
+    lu_cosmos_parser.add_argument("--success-weight", type=float, default=1.5)
+    lu_cosmos_parser.add_argument("--margin-weight", type=float, default=0.4)
+    lu_cosmos_parser.add_argument("--league-fraction", type=float, default=0.85)
+    lu_cosmos_parser.add_argument("--snapshot-every", type=int, default=15)
+    lu_cosmos_parser.add_argument("--snapshot-pool-size", type=int, default=24)
+    lu_cosmos_parser.add_argument("--champion-league-weight", type=float, default=0.4)
+    lu_cosmos_parser.add_argument("--warm-start-games", type=int, default=8000)
+    lu_cosmos_parser.add_argument("--bc-epochs", type=int, default=6)
+    lu_cosmos_parser.add_argument("--hidden1", type=int, default=2048)
+    lu_cosmos_parser.add_argument("--hidden2", type=int, default=1024)
+    lu_cosmos_parser.add_argument("--action-hidden", type=int, default=1024)
+    lu_cosmos_parser.add_argument("--eval-every", type=int, default=100)
+    lu_cosmos_parser.add_argument("--eval-games", type=int, default=50)
+    lu_cosmos_parser.add_argument("--eval-seed-base", type=int, default=50000)
+    lu_cosmos_parser.add_argument("--head-to-head-games", type=int, default=100)
+    lu_cosmos_parser.add_argument(
+        "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5),
+        help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default)",
+    )
+    lu_cosmos_parser.add_argument(
+        "--selection-opponent",
+        default="models/lu_astra.json",
+        help="Champion checkpoint the best model must beat ('none' to disable)",
+    )
+    lu_cosmos_parser.add_argument(
+        "--bc-teacher",
+        default="models/lu_astra.json",
+        help="Frozen checkpoint used as the behaviour-cloning teacher ('none' for the combo teacher)",
+    )
+    lu_cosmos_parser.add_argument("--no-selection-opponent", action="store_true")
+    lu_cosmos_parser.add_argument("--checkpoint-every", type=int, default=25)
+    lu_cosmos_parser.add_argument("--checkpoint-dir", default="models/lu_cosmos-checkpoints")
+    lu_cosmos_parser.add_argument("--players", default="3,4,5,6,7")
+    lu_cosmos_parser.add_argument("--seed", type=int, default=82027)
+    lu_cosmos_parser.add_argument("--device", default="auto", help="auto, cpu, cuda, cuda:0, mps")
+    lu_cosmos_parser.add_argument("--output", default="models/lu_cosmos.json")
+    lu_cosmos_parser.add_argument("--latest", default="models/lu_cosmos-latest.json")
+    lu_cosmos_parser.add_argument("--metrics", default="models/lu_cosmos-metrics.json")
+    lu_cosmos_parser.add_argument("--plot", default="plots/lu_cosmos-training.png")
+    lu_cosmos_parser.add_argument("--resume", help="Continue from a lu_cosmos RLNetwork JSON checkpoint")
+
     rl_play_parser = subparsers.add_parser(
         "play-rl",
         help="Rank visible cards with the self-play RL policy; never submits a move",
@@ -399,6 +461,7 @@ def main() -> int:
     tournament_parser.add_argument("--supervised-model", default="models/classic-policy.json")
     tournament_parser.add_argument("--rl-classic", default="models/classic-rl.json")
     tournament_parser.add_argument("--astra", default="models/lu_astra.json")
+    tournament_parser.add_argument("--cosmos", default="models/lu_cosmos.json")
     tournament_parser.add_argument("--output", help="Save the full JSON report here")
     tournament_parser.add_argument("--json", action="store_true")
     app_parser = subparsers.add_parser(
@@ -711,6 +774,98 @@ def main() -> int:
             )
         except (OSError, ValueError, RuntimeError) as error:
             print(f"lu_astra training failed: {error}", file=sys.stderr)
+            return 2
+        print(
+            f"Best checkpoint: {args.output} "
+            f"(update {metrics.get('best_update')}, score {metrics.get('best_score', 0):.3f})"
+        )
+        print(f"Latest checkpoint: {args.latest}")
+        print(f"Metrics: {args.metrics}")
+        print(f"Plot: {args.plot}")
+        print(f"Elapsed: {metrics.get('seconds', 0):.1f}s")
+        print(f"Model saved to: {args.output}")
+        return 0
+
+    if args.command == "train-lu-cosmos":
+        try:
+            from .torch_rl import resolve_device, train_lu_cosmos
+        except ImportError as error:
+            print(
+                f"Torch backend is unavailable: {error}. "
+                "Install torch (requirements-training.txt).",
+                file=sys.stderr,
+            )
+            return 2
+
+        try:
+            player_counts = _parse_player_counts(args.players)
+            selection_opponent_path = args.selection_opponent
+            if (
+                args.no_selection_opponent
+                or not selection_opponent_path
+                or selection_opponent_path.lower() == "none"
+            ):
+                selection_opponent_path = None
+            bc_teacher_path = args.bc_teacher
+            if not bc_teacher_path or bc_teacher_path.lower() == "none":
+                bc_teacher_path = None
+            warm_start_games = 0 if args.resume else args.warm_start_games
+            checkpoint_dir = args.checkpoint_dir
+            if not checkpoint_dir or checkpoint_dir.lower() == "none":
+                checkpoint_dir = None
+            plot_path = args.plot
+            if not plot_path or plot_path.lower() == "none":
+                plot_path = None
+            net, metrics = train_lu_cosmos(
+                updates=args.updates,
+                games_per_update=args.games_per_update,
+                player_counts=player_counts,
+                seed=args.seed,
+                warm_start_games=warm_start_games,
+                bc_epochs=args.bc_epochs,
+                learning_rate=args.learning_rate,
+                learning_rate_final=args.learning_rate_final,
+                batch_size=args.batch_size,
+                ppo_epochs=args.ppo_epochs,
+                clip_ratio=args.clip_ratio,
+                gae_lambda=args.gae_lambda,
+                gamma=args.gamma,
+                entropy_coef=args.entropy_coef,
+                entropy_coef_final=args.entropy_coef_final,
+                value_clip=args.value_clip,
+                huber_delta=args.huber_delta,
+                target_kl=args.target_kl,
+                win_weight=args.win_weight,
+                placement_weight=args.placement_weight,
+                score_weight=args.score_weight,
+                success_weight=args.success_weight,
+                margin_weight=args.margin_weight,
+                goal_selection=True,
+                league_fraction=args.league_fraction,
+                snapshot_every=args.snapshot_every,
+                snapshot_pool_size=args.snapshot_pool_size,
+                champion_league_weight=args.champion_league_weight,
+                selection_opponent_path=selection_opponent_path,
+                bc_teacher_path=bc_teacher_path,
+                head_to_head_games=args.head_to_head_games,
+                checkpoint_every=args.checkpoint_every,
+                checkpoint_dir=checkpoint_dir,
+                hidden1=args.hidden1,
+                hidden2=args.hidden2,
+                action_hidden=args.action_hidden,
+                feature_version=args.feature_version,
+                device=resolve_device(args.device),
+                eval_every=args.eval_every,
+                eval_games=args.eval_games,
+                eval_seed_base=args.eval_seed_base,
+                output=args.output,
+                latest_path=args.latest,
+                metrics_path=args.metrics,
+                plot_path=plot_path,
+                resume=args.resume,
+            )
+        except (OSError, ValueError, RuntimeError) as error:
+            print(f"lu_cosmos training failed: {error}", file=sys.stderr)
             return 2
         print(
             f"Best checkpoint: {args.output} "
@@ -1083,6 +1238,7 @@ def main() -> int:
             "luna": args.luna,
             "sol": args.sol,
             "astra": args.astra,
+            "cosmos": args.cosmos,
             "supervised": args.supervised_model,
             "rl_classic": args.rl_classic,
         }

@@ -29,7 +29,13 @@ from typing import Any
 import torch
 import torch.nn.functional as F
 
-from .env import COMBO_THRESHOLDS, LATEST_FEATURE_VERSION, SUPPORTED_FEATURE_VERSIONS, CARD_IDS
+from .env import (
+    COMBO_THRESHOLDS,
+    LATEST_FEATURE_VERSION,
+    SUPPORTED_FEATURE_VERSIONS,
+    V5_MAX_OPPONENTS,
+    CARD_IDS,
+)
 from .model import CARD_IDS
 from .rules import ALEXEY_TOTALS, CLOSED_POINTS, DECK_COUNTS, deck_for_players
 
@@ -524,7 +530,7 @@ class BatchedClassicEnv:
 
         if version == 1:
             return torch.cat(parts, dim=-1)
-        if version not in (2, 3, 4):
+        if version not in (2, 3, 4, 5):
             raise ValueError(f"Unsupported state feature version: {version}")
 
         extra: list[torch.Tensor] = []
@@ -570,6 +576,10 @@ class BatchedClassicEnv:
         if version == 4:
             parts.append(self._state_features_v3(base))
             parts.append(self._state_features_v4(base))
+        if version == 5:
+            parts.append(self._state_features_v3(base))
+            parts.append(self._state_features_v4(base))
+            parts.append(self._state_features_v5(base))
         return torch.cat(parts, dim=-1)
 
     def _state_features_v3(self, base: dict[str, Any]) -> torch.Tensor:
@@ -692,6 +702,188 @@ class BatchedClassicEnv:
 
         return torch.cat(extras, dim=-1)
 
+    def _v5_opponents(self, base: dict[str, Any]) -> dict[str, Any]:
+        """Public opponent-model tables for the v5 ("cosmos") encoders.
+
+        Mirrors :func:`eightfm.env._v5_tables`: opponents are gathered by ring
+        offset (``torch.roll``), so slot ``s`` is the opponent ``s + 1`` seats
+        away and the supplier/receiver are always at a fixed slot.
+        """
+        b, n, c = base["b"], base["n"], base["c"]
+        device = self.device
+        dtype = self.dtype
+        open_counts = base["open_counts"]
+        closed = base["closed"]
+        hand = base["hand"]
+        scores = base["scores"]
+        unseen = base["unseen"]
+
+        rolls = range(V5_MAX_OPPONENTS)
+        opp_open = torch.stack(
+            [torch.roll(open_counts, -(s + 1), dims=1) for s in rolls], dim=2
+        )
+        opp_closed = torch.stack(
+            [torch.roll(closed, -(s + 1), dims=1) for s in rolls], dim=2
+        )
+        opp_score = torch.stack(
+            [torch.roll(scores, -(s + 1), dims=1) for s in rolls], dim=2
+        )
+        hand_size = hand.sum(dim=-1)
+        opp_hand_size = torch.stack(
+            [torch.roll(hand_size, -(s + 1), dims=1) for s in rolls], dim=2
+        )
+
+        slot_index = torch.arange(V5_MAX_OPPONENTS, device=device)
+        valid = (slot_index + 1) <= (n - 1)
+        valid_f = valid.to(dtype).view(1, 1, V5_MAX_OPPONENTS)
+        valid_c = valid.view(1, 1, V5_MAX_OPPONENTS, 1)
+        opp_open = opp_open * valid_c
+        opp_closed = opp_closed * valid_f
+        opp_score = opp_score * valid_f
+        opp_hand_size = opp_hand_size * valid_f
+
+        opp_open_total = opp_open.sum(dim=-1)
+
+        # Best combo progress / remaining distance per opponent, iterating in
+        # COMBO_THRESHOLDS order with a strict comparison so ties resolve the
+        # same way as the NumPy encoder.
+        best_progress = torch.zeros(b, n, V5_MAX_OPPONENTS, dtype=dtype, device=device)
+        best_remaining = torch.zeros_like(best_progress)
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            count = opp_open[..., index]
+            progress = (count / float(threshold)).clamp(max=1.0)
+            update = (count > 0) & (progress > best_progress)
+            best_progress = torch.where(update, progress, best_progress)
+            best_remaining = torch.where(
+                update,
+                (float(threshold) - count).clamp(min=0.0) / float(threshold),
+                best_remaining,
+            )
+
+        # Leader among the opponents (first slot on ties, matching NumPy).
+        leader_index = opp_score.argmax(dim=2)
+        leader_open = opp_open.gather(
+            2,
+            leader_index.view(b, n, 1, 1).expand(b, n, 1, c),
+        ).squeeze(2)
+
+        opp_hand_total = opp_hand_size.sum(dim=-1)
+        deck_total = float(self.deck_counts.sum().item())
+        undealt = float(max(0.0, deck_total - 6 * n)) if self.round_number == 1 else 0.0
+        slots = opp_hand_total + self.closed_total.view(b, 1) + undealt
+        expected_hold = unseen * (opp_hand_total / slots.clamp(min=1e-9)).unsqueeze(-1)
+        opp_open_max_card = opp_open.clamp(min=0.0).max(dim=2).values
+
+        return {
+            "opp_open": opp_open,
+            "opp_open_total": opp_open_total,
+            "opp_closed": opp_closed,
+            "opp_score": opp_score,
+            "opp_hand_size": opp_hand_size,
+            "best_progress": best_progress,
+            "best_remaining": best_remaining,
+            "leader_open": leader_open,
+            "opp_hand_total": opp_hand_total,
+            "expected_hold": expected_hold,
+            "opp_open_max_card": opp_open_max_card,
+            "valid_f": valid_f,
+            "slot_index": slot_index,
+            "undealt": undealt,
+            "deck_total": deck_total,
+        }
+
+    def _state_features_v5(self, base: dict[str, Any]) -> torch.Tensor:
+        """Opponent-modelling state features (the "cosmos" layer)."""
+        b, n, _c = base["b"], base["n"], base["c"]
+        device = self.device
+        dtype = self.dtype
+        hand = base["hand"]
+        scores = base["scores"]
+        unseen = base["unseen"]
+        max_other = base["max_other"]
+
+        tables = self._v5_opponents(base)
+        opp_open_total = tables["opp_open_total"]
+        opp_closed = tables["opp_closed"]
+        opp_score = tables["opp_score"]
+        opp_hand_size = tables["opp_hand_size"]
+        best_progress = tables["best_progress"]
+        best_remaining = tables["best_remaining"]
+        opp_open_max_card = tables["opp_open_max_card"]
+        expected_hold = tables["expected_hold"]
+        valid_f = tables["valid_f"]
+        slot_index = tables["slot_index"]
+
+        opp_alexey = tables["opp_open"][..., ALEXEY]
+
+        pass_offset = -1 if self.round_number == 1 else 1
+        supplier_ring = (n - pass_offset) % n
+        receiver_ring = pass_offset % n
+        ring = slot_index + 1
+        is_supplier = ((ring == supplier_ring).to(dtype) * valid_f).view(1, 1, V5_MAX_OPPONENTS).expand(b, n, V5_MAX_OPPONENTS)
+        is_receiver = ((ring == receiver_ring).to(dtype) * valid_f).view(1, 1, V5_MAX_OPPONENTS).expand(b, n, V5_MAX_OPPONENTS)
+        ring_norm = (
+            (ring.to(dtype) / float(V5_MAX_OPPONENTS)).view(1, 1, V5_MAX_OPPONENTS) * valid_f
+        ).expand(b, n, V5_MAX_OPPONENTS)
+
+        block_a = torch.cat(
+            (
+                _norm(opp_open_total, 5.0).unsqueeze(-1),
+                _norm(opp_closed, 5.0).unsqueeze(-1),
+                _norm(opp_score, 150.0).unsqueeze(-1),
+                best_progress.unsqueeze(-1),
+                best_remaining.unsqueeze(-1),
+                _norm(opp_alexey, 6.0).unsqueeze(-1),
+                _norm(opp_hand_size, 6.0).unsqueeze(-1),
+                is_supplier.unsqueeze(-1),
+                is_receiver.unsqueeze(-1),
+                ring_norm.unsqueeze(-1),
+            ),
+            dim=-1,
+        ).reshape(b, n, -1)
+
+        opp_count = max(1, n - 1)
+        opp_open_mean = opp_open_total.sum(dim=-1) / opp_count
+        opp_open_max = opp_open_total.clamp(min=0.0).max(dim=-1).values
+        opp_closed_total = opp_closed.sum(dim=-1)
+        leader_gap = (max_other - scores).clamp(min=0.0)
+        lead_gap = (scores - max_other).clamp(min=0.0)
+        opp_max_combo_progress = best_progress.max(dim=-1).values
+
+        hand_mask = (hand >= 1).to(dtype)
+        denial_terms = []
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            exposure = _norm(opp_open_max_card[..., index], float(threshold))
+            denial_terms.append(exposure * hand_mask[..., index])
+        denial_value = torch.stack(denial_terms, dim=-1).sum(dim=-1) / len(COMBO_THRESHOLDS)
+        contested_fraction = (
+            ((hand >= 1) & (opp_open_max_card >= 1)).to(dtype).mean(dim=-1)
+        )
+        expected_hold_total = expected_hold.sum(dim=-1)
+
+        block_b = torch.stack(
+            (
+                _norm(opp_open_mean, 5.0),
+                _norm(opp_open_max, 5.0),
+                _norm(opp_closed_total, 5.0 * opp_count),
+                _norm(leader_gap, 150.0),
+                _norm(lead_gap, 150.0),
+                opp_max_combo_progress.clamp(0.0, 1.0),
+                denial_value.clamp(0.0, 1.0),
+                contested_fraction,
+                _norm(expected_hold_total, 6.0 * opp_count),
+                torch.full_like(scores, tables["undealt"] / max(1.0, tables["deck_total"])),
+            ),
+            dim=-1,
+        )
+
+        block_c = torch.cat(
+            (_norm(expected_hold, 4.0), _norm(opp_open_max_card, 5.0)), dim=-1
+        )
+        return torch.cat((block_a, block_b, block_c), dim=-1)
+
     def _action_features(self, base: dict[str, Any], version: int) -> torch.Tensor:
         b, n, c = base["b"], base["n"], base["c"]
         device = self.device
@@ -745,7 +937,7 @@ class BatchedClassicEnv:
 
         if version == 1:
             return torch.cat(parts, dim=-1)
-        if version not in (2, 3, 4):
+        if version not in (2, 3, 4, 5):
             raise ValueError(f"Unsupported action feature version: {version}")
 
         thresholds = torch.ones(c, dtype=dtype, device=device)
@@ -785,6 +977,10 @@ class BatchedClassicEnv:
         if version == 4:
             parts.append(self._action_features_v3(base, thresholds, has_threshold))
             parts.append(self._action_features_v4(base, thresholds, has_threshold))
+        if version == 5:
+            parts.append(self._action_features_v3(base, thresholds, has_threshold))
+            parts.append(self._action_features_v4(base, thresholds, has_threshold))
+            parts.append(self._action_features_v5(base, thresholds, has_threshold))
         return torch.cat(parts, dim=-1)
 
     def _action_features_v3(
@@ -872,6 +1068,66 @@ class BatchedClassicEnv:
                 _norm(closed_on_card, 4.0).unsqueeze(-1),
                 _norm(seen_on_card, 4.0).unsqueeze(-1),
                 _norm(passed_on_card, 4.0).unsqueeze(-1),
+            ),
+            dim=-1,
+        )
+
+    def _action_features_v5(
+        self,
+        base: dict[str, Any],
+        thresholds: torch.Tensor,
+        has_threshold: torch.Tensor,
+    ) -> torch.Tensor:
+        """Opponent-aware action features (the "cosmos" layer)."""
+        b, n, _c = base["b"], base["n"], base["c"]
+        hand = base["hand"]
+        unseen = base["unseen"]
+        scores = base["scores"]
+        max_other = base["max_other"]
+        card_of_action = base["card_of_action"]
+
+        tables = self._v5_opponents(base)
+        opp_open_max_card = tables["opp_open_max_card"]
+        expected_hold = tables["expected_hold"]
+        leader_open = tables["leader_open"]
+
+        opp_open_max_on = opp_open_max_card[..., card_of_action]
+        expected_hold_on = expected_hold[..., card_of_action]
+        leader_open_on = leader_open[..., card_of_action]
+        hand_on = hand[..., card_of_action]
+        holds = (hand_on >= 1).to(hand.dtype)
+
+        threshold_on = thresholds[card_of_action].view(1, 1, -1)
+        has_on = has_threshold[card_of_action].to(hand.dtype).view(1, 1, -1)
+
+        denial = torch.where(
+            has_on > 0,
+            _norm(opp_open_max_on, threshold_on),
+            _norm(opp_open_max_on, 5.0),
+        ) * holds
+        blocks = ((has_on > 0) & (holds > 0) & (opp_open_max_on >= threshold_on - 1.0)).to(
+            hand.dtype
+        )
+        leader_needs = ((has_on > 0) & (leader_open_on >= threshold_on - 1.0)).to(
+            hand.dtype
+        )
+        own_minus_leader = (
+            ((scores - max_other) / 150.0).clamp(-1.0, 1.0).unsqueeze(-1).expand(b, n, ACTION_SIZE)
+        )
+        deck_card = self.deck_counts[card_of_action].clamp(min=1.0).view(1, 1, -1)
+        unseen_after = _norm(
+            (unseen[..., card_of_action] - 1.0).clamp(min=0.0), deck_card
+        )
+
+        return torch.cat(
+            (
+                _norm(opp_open_max_on, 5.0).unsqueeze(-1),
+                _norm(expected_hold_on, 4.0).unsqueeze(-1),
+                denial.unsqueeze(-1),
+                blocks.unsqueeze(-1),
+                leader_needs.unsqueeze(-1),
+                own_minus_leader.unsqueeze(-1),
+                unseen_after.unsqueeze(-1),
             ),
             dim=-1,
         )
