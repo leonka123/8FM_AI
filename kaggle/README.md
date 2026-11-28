@@ -1,7 +1,8 @@
-# Обучение моделей `lu_sol` и `lu_astra` на Kaggle
+# Обучение моделей `lu_sol`, `lu_astra` и `lu_cosmos` на Kaggle
 
 Здесь лежит всё, чтобы обучить максимальные Classic-политики проекта
-(`lu_sol` и более сильную `lu_astra`) на внешних мощностях, а не на ноутбуке.
+(`lu_sol`, `lu_astra` и её преемника `lu_cosmos`) на внешних мощностях, а не
+на ноутбуке.
 
 ```
 kaggle/
@@ -9,6 +10,8 @@ kaggle/
 ├── train_lu_sol.py          # возобновляемый драйвер обучения lu_sol
 ├── lu_astra-training.ipynb  # готовый ноутбук для lu_astra (12 ч, GPU)
 ├── train_lu_astra.py        # возобновляемый драйвер обучения lu_astra
+├── lu_cosmos-training.ipynb # готовый ноутбук для lu_cosmos (признаки v5, учитель lu_astra)
+├── train_lu_cosmos.py       # возобновляемый драйвер обучения lu_cosmos
 └── README.md                # этот файл
 ```
 
@@ -239,4 +242,81 @@ python -X utf8 -m eightfm tournament \
     --astra models/lu_astra.json \
     --players 3,4,5,6,7 --games 100 \
     --output tournament_astra_report.json
+```
+
+## Модель `lu_cosmos`
+
+`lu_cosmos` — преемник `lu_astra` с **признаками v5 (348 / 49)**: та же сеть
+`2048/1024/1024` и тот же JSON-формат `RLNetwork`, но модель учится
+**моделировать соперников** — кто что, скорее всего, держит, кто близок к комбо
+и какая наша карта сильнее всего им мешает. Учитель behaviour cloning и живой
+чемпион для гейта отбора — `lu_astra`.
+
+| Параметр | `lu_astra` (v4) | `lu_cosmos` (v5) |
+|---|---|---|
+| **расклад признаков** | v4: 250 / 42 | **v5: 348 / 49** (модель соперников) |
+| сеть (hidden1/hidden2/action) | 2048/1024/1024 | 2048/1024/1024 (та же) |
+| учитель BC | комбо-политика | **`lu_astra`** |
+| warm start | 20000 игр / 20 эпох | **8000 игр / 6 эпох** |
+| живой чемпион в лиге | `lu_sol`, вес 0.35 | **`lu_astra`, вес 0.4** |
+| гейт отбора | обыграть `lu_sol` | **обыграть `lu_astra`** |
+| learning rate | 3e-4 → 5e-6 | 2e-4 → 4e-6 |
+| entropy | 0.03 → 0.001 | 0.02 → 0.0008 |
+| seed | 82026 | 82027 |
+
+Warm start укорочен осознанно: при 20 эпохах BC от сильного учителя сеть почти
+дословно запоминает его политику (точность 0.995, энтропия 0.008), и PPO
+перестаёт исследовать. 6 эпох дают хороший старт, но оставляют место для RL.
+
+### Быстрый путь (ноутбук)
+
+1. Kaggle → **Create → New Notebook** → **File → Import Notebook** →
+   `kaggle/lu_cosmos-training.ipynb`.
+2. **Settings**: **Internet: On**, **Accelerator: GPU T4 x2** (или P100).
+3. **Save Version → Save & Run All (Commit)**.
+4. Заберите из **Output** `lu_cosmos.json`, `lu_cosmos-latest.json`,
+   `lu_cosmos-metrics.json` и `tournament_cosmos_report.json`.
+
+Ноутбук сам находит учителя `lu_astra` — в репозитории (`models/lu_astra.json`)
+или в подключённом датасете (`lu-astra-checkpoint`).
+
+> **Продолжение между сессиями.** Как и у `lu_astra`: скачайте Output прошлого
+> прогона, загрузите его как Kaggle Dataset (например, `lu-cosmos-checkpoint`)
+> и подключите. Ячейка `resume` скопирует `lu_cosmos-latest.json` и
+> `driver_state.json` в `/kaggle/working`. Драйвер проверит, что версия признаков
+> совпадает (иначе откажется продолжать, пока не передать `--reset`).
+
+### Ручной путь
+
+```bash
+git clone https://github.com/leonka123/8FM_AI
+cd 8FM_AI
+python kaggle/train_lu_cosmos.py \
+    --work-dir /kaggle/working \
+    --total-updates 12000 \
+    --chunk-updates 100 \
+    --time-budget-seconds 39600 \
+    --bc-teacher models/lu_astra.json \
+    --selection-opponent models/lu_astra.json
+```
+
+Локальный smoke-тест (несколько секунд на CPU):
+
+```bash
+python -X utf8 -m eightfm train-lu-cosmos --updates 2 --games-per-update 8 \
+    --players 3,4 --device cpu --hidden1 64 --hidden2 32 --action-hidden 32 \
+    --warm-start-games 4 --bc-epochs 1 --eval-every 0 --checkpoint-every 0 \
+    --bc-teacher models/lu_astra.json --selection-opponent models/lu_astra.json \
+    --plot none
+```
+
+### Турнир после обучения
+
+```bash
+python -X utf8 -m eightfm tournament \
+    --participants luna,sol,astra,cosmos,supervised,greedy,rl_classic \
+    --astra models/lu_astra.json \
+    --cosmos models/lu_cosmos.json \
+    --players 3,4,5,6,7 --games 100 \
+    --output tournament_cosmos_report.json
 ```
