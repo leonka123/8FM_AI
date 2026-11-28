@@ -15,3 +15,7 @@ models/lu_sol-checkpoints/
 models/lu_astra-checkpoints/
 kaggle-run/
 outputfromkaggle/
+
+# Cloud training artifacts (checkpoints are large, keep local)
+artifacts/
+
