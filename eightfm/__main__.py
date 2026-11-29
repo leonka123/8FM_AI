@@ -329,6 +329,7 @@ def main() -> int:
     lu_cosmos_parser.add_argument("--eval-every", type=int, default=100)
     lu_cosmos_parser.add_argument("--eval-games", type=int, default=50)
     lu_cosmos_parser.add_argument("--eval-seed-base", type=int, default=50000)
+    lu_cosmos_parser.add_argument("--success-threshold", type=float, default=61.0)
     lu_cosmos_parser.add_argument("--head-to-head-games", type=int, default=300)
     lu_cosmos_parser.add_argument(
         "--head-to-head-margin", type=float, default=0.02,
@@ -341,8 +342,8 @@ def main() -> int:
     )
     lu_cosmos_parser.add_argument("--league-opponent-weight", type=float, default=0.15)
     lu_cosmos_parser.add_argument(
-        "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5),
-        help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default)",
+        "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5, 6),
+        help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default; 6 = v6 with my/leader combo identity, distance to 61, turn order)"
     )
     lu_cosmos_parser.add_argument(
         "--selection-opponent",
@@ -855,6 +856,7 @@ def main() -> int:
                 score_weight=args.score_weight,
                 success_weight=args.success_weight,
                 margin_weight=args.margin_weight,
+                success_threshold=args.success_threshold,
                 goal_selection=True,
                 league_fraction=args.league_fraction,
                 snapshot_every=args.snapshot_every,

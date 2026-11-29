@@ -34,6 +34,7 @@ from .env import (
     LATEST_FEATURE_VERSION,
     SUPPORTED_FEATURE_VERSIONS,
     V5_MAX_OPPONENTS,
+    V6_MAX_OPPONENTS,
     CARD_IDS,
 )
 from .model import CARD_IDS
@@ -530,7 +531,7 @@ class BatchedClassicEnv:
 
         if version == 1:
             return torch.cat(parts, dim=-1)
-        if version not in (2, 3, 4, 5):
+        if version not in (2, 3, 4, 5, 6):
             raise ValueError(f"Unsupported state feature version: {version}")
 
         extra: list[torch.Tensor] = []
@@ -580,6 +581,11 @@ class BatchedClassicEnv:
             parts.append(self._state_features_v3(base))
             parts.append(self._state_features_v4(base))
             parts.append(self._state_features_v5(base))
+        if version == 6:
+            parts.append(self._state_features_v3(base))
+            parts.append(self._state_features_v4(base))
+            parts.append(self._state_features_v5(base))
+            parts.append(self._state_features_v6(base))
         return torch.cat(parts, dim=-1)
 
     def _state_features_v3(self, base: dict[str, Any]) -> torch.Tensor:
@@ -884,6 +890,108 @@ class BatchedClassicEnv:
         )
         return torch.cat((block_a, block_b, block_c), dim=-1)
 
+    def _state_features_v6(self, base: dict[str, Any]) -> torch.Tensor:
+        """v6 refinements: my combo identity, distance to 61, hand quality,
+        opponent combo identity, turn order, my rank."""
+        b, n, _c = base["b"], base["n"], base["c"]
+        device = self.device
+        dtype = self.dtype
+        hand = base["hand"]
+        scores = base["scores"]
+        open_counts = base["open_counts"]
+
+        tables = self._v5_opponents(base)
+        leader_open = tables["leader_open"]
+
+        extras: list[torch.Tensor] = []
+        zero = torch.zeros(b, n, dtype=dtype, device=device)
+
+        # My combo identity and distance (per card: copies needed to complete)
+        for card_id in CARD_IDS:
+            index = CARD_INDEX[card_id]
+            threshold = COMBO_THRESHOLDS.get(card_id)
+            if threshold is not None:
+                have = open_counts[..., index] + hand[..., index]
+                missing = (float(threshold) - have).clamp(min=0.0) / float(threshold)
+            else:
+                missing = zero
+            extras.append(missing.unsqueeze(-1))
+
+        # My best combo progress (strict > so ties keep the earlier combo,
+        # matching the NumPy encoder's insertion order).
+        best_progress = torch.zeros(b, n, 1, dtype=dtype, device=device)
+        best_remaining = torch.zeros(b, n, 1, dtype=dtype, device=device)
+        distinct = torch.zeros(b, n, 1, dtype=dtype, device=device)
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            have = open_counts[..., index] + hand[..., index]
+            has_any = (have > 0).to(dtype)
+            progress = ((have / float(threshold)).clamp(max=1.0) * has_any).unsqueeze(-1)
+            is_better = progress > best_progress
+            best_progress = torch.where(is_better, progress, best_progress)
+            best_remaining = torch.where(
+                is_better,
+                (float(threshold) - have).clamp(min=0.0).unsqueeze(-1) / float(threshold),
+                best_remaining,
+            )
+            distinct = distinct + has_any.unsqueeze(-1)
+        extras.append(best_progress)
+        extras.append(best_remaining)
+        extras.append(_norm(distinct, len(COMBO_THRESHOLDS)))
+
+        # Distance to 61 (success threshold)
+        extras.append(_norm((61.0 - scores).clamp(min=0.0), 61.0).unsqueeze(-1))
+
+        # My rank among all players (1-based, strict greater counts)
+        rank_zero = (
+            scores.unsqueeze(-2) > scores.unsqueeze(-1)
+        ).sum(dim=-1).to(dtype)
+        my_rank = rank_zero + 1.0
+        extras.append(_norm(my_rank, n).unsqueeze(-1))
+        extras.append(((my_rank - 1.0) / max(1, n - 1)).unsqueeze(-1))
+
+        # Opponent combo identity - which combo the leader is closest to
+        for card_id in CARD_IDS:
+            index = CARD_INDEX[card_id]
+            threshold = COMBO_THRESHOLDS.get(card_id)
+            if threshold is not None:
+                have = leader_open[..., index]
+                missing = (float(threshold) - have).clamp(min=0.0) / float(threshold)
+            else:
+                missing = zero
+            extras.append(missing.unsqueeze(-1))
+
+        # Leader best combo progress
+        leader_best_progress = torch.zeros(b, n, 1, dtype=dtype, device=device)
+        leader_best_remaining = torch.zeros(b, n, 1, dtype=dtype, device=device)
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            have = leader_open[..., index]
+            has_any = (have > 0).to(dtype)
+            progress = ((have / float(threshold)).clamp(max=1.0) * has_any).unsqueeze(-1)
+            is_better = progress > leader_best_progress
+            leader_best_progress = torch.where(is_better, progress, leader_best_progress)
+            leader_best_remaining = torch.where(
+                is_better,
+                (float(threshold) - have).clamp(min=0.0).unsqueeze(-1) / float(threshold),
+                leader_best_remaining,
+            )
+        extras.append(leader_best_progress)
+        extras.append(leader_best_remaining)
+
+        # Turn order: position relative to supplier/receiver (per-player arrays)
+        supplier_idx = base["supplier"].view(1, n).expand(b, n)
+        receiver_idx = base["receiver"].view(1, n).expand(b, n)
+        player_idx = torch.arange(n, device=device).view(1, n).expand(b, n)
+        players_before = (player_idx - supplier_idx) % n
+        players_after = (receiver_idx - player_idx) % n
+        extras.append(_norm(players_before.to(dtype), n).unsqueeze(-1))
+        extras.append(_norm(players_after.to(dtype), n).unsqueeze(-1))
+        extras.append((players_before == 0).to(dtype).unsqueeze(-1))
+        extras.append((players_after == 0).to(dtype).unsqueeze(-1))
+
+        return torch.cat(extras, dim=-1)
+
     def _action_features(self, base: dict[str, Any], version: int) -> torch.Tensor:
         b, n, c = base["b"], base["n"], base["c"]
         device = self.device
@@ -937,7 +1045,7 @@ class BatchedClassicEnv:
 
         if version == 1:
             return torch.cat(parts, dim=-1)
-        if version not in (2, 3, 4, 5):
+        if version not in (2, 3, 4, 5, 6):
             raise ValueError(f"Unsupported action feature version: {version}")
 
         thresholds = torch.ones(c, dtype=dtype, device=device)
@@ -981,6 +1089,11 @@ class BatchedClassicEnv:
             parts.append(self._action_features_v3(base, thresholds, has_threshold))
             parts.append(self._action_features_v4(base, thresholds, has_threshold))
             parts.append(self._action_features_v5(base, thresholds, has_threshold))
+        if version == 6:
+            parts.append(self._action_features_v3(base, thresholds, has_threshold))
+            parts.append(self._action_features_v4(base, thresholds, has_threshold))
+            parts.append(self._action_features_v5(base, thresholds, has_threshold))
+            parts.append(self._action_features_v6(base, thresholds, has_threshold))
         return torch.cat(parts, dim=-1)
 
     def _action_features_v3(
@@ -1128,6 +1241,76 @@ class BatchedClassicEnv:
                 leader_needs.unsqueeze(-1),
                 own_minus_leader.unsqueeze(-1),
                 unseen_after.unsqueeze(-1),
+            ),
+            dim=-1,
+        )
+
+    def _action_features_v6(
+        self,
+        base: dict[str, Any],
+        thresholds: torch.Tensor,
+        has_threshold: torch.Tensor,
+    ) -> torch.Tensor:
+        """v6 action features: my combo advance, leader denial, turn continuation."""
+        b, n, _c = base["b"], base["n"], base["c"]
+        hand = base["hand"]
+        card_of_action = base["card_of_action"]
+
+        tables = self._v5_opponents(base)
+        leader_open = tables["leader_open"]
+
+        # My best combo card: open plays + current hand, clamped progress and
+        # strict > so ties keep the first combo (matching the NumPy encoder).
+        my_progress = base["open_counts"] + hand
+        best_progress = torch.zeros(b, n, 1, dtype=hand.dtype, device=hand.device)
+        best_card_idx = torch.full((b, n, 1), -1, dtype=torch.long, device=hand.device)
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            have = my_progress[..., index]
+            has_any = (have > 0).to(hand.dtype)
+            progress = ((have / float(threshold)).clamp(max=1.0) * has_any).unsqueeze(-1)
+            is_better = progress > best_progress
+            best_progress = torch.where(is_better, progress, best_progress)
+            best_card_idx = torch.where(
+                is_better,
+                torch.full_like(best_card_idx, index),
+                best_card_idx,
+            )
+        advances_my = (
+            (best_card_idx == card_of_action.view(1, 1, -1)).to(hand.dtype)
+        ) * (best_card_idx >= 0).to(hand.dtype)
+
+        # Leader's best combo card (open plays only), clamped + strict >.
+        leader_best_progress = torch.zeros(b, n, 1, dtype=hand.dtype, device=hand.device)
+        leader_best_card_idx = torch.full((b, n, 1), -1, dtype=torch.long, device=hand.device)
+        for card_id, threshold in COMBO_THRESHOLDS.items():
+            index = CARD_INDEX[card_id]
+            have = leader_open[..., index]
+            has_any = (have > 0).to(hand.dtype)
+            progress = ((have / float(threshold)).clamp(max=1.0) * has_any).unsqueeze(-1)
+            is_better = progress > leader_best_progress
+            leader_best_progress = torch.where(is_better, progress, leader_best_progress)
+            leader_best_card_idx = torch.where(
+                is_better,
+                torch.full_like(leader_best_card_idx, index),
+                leader_best_card_idx,
+            )
+        denies_leader = (
+            (leader_best_card_idx == card_of_action.view(1, 1, -1)).to(hand.dtype)
+        ) * (leader_best_card_idx >= 0).to(hand.dtype)
+
+        # Will get another turn: total plays so far = open plays + closed plays,
+        # exactly matching NumPy's ``len(obs.own_plays)``.
+        total_plays = base["open_counts"].sum(dim=-1) + base["closed"]
+        plays_in_round = (total_plays - 5 * (self.round_number - 1)).clamp(min=0)
+        hand_after = (6 - plays_in_round - 1).clamp(min=0)
+        will_get_another = (hand_after > 0).to(hand.dtype).unsqueeze(-1).expand(b, n, ACTION_SIZE)
+
+        return torch.cat(
+            (
+                advances_my.unsqueeze(-1),
+                denies_leader.unsqueeze(-1),
+                will_get_another.unsqueeze(-1),
             ),
             dim=-1,
         )

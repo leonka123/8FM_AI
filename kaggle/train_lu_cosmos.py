@@ -205,16 +205,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--hidden2", type=int, default=1024)
     parser.add_argument("--action-hidden", type=int, default=1024)
     parser.add_argument(
-        "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5),
-        help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default)",
+        "--feature-version", type=int, default=5, choices=(1, 2, 3, 4, 5, 6),
+        help="State/action feature layout (5 = v5 opponent modelling, the lu_cosmos default; 6 = v6 with my/leader combo identity, distance to 61, turn order)",
     )
 
-    # Score-oriented reward and selection (the 60+ point objective).
+    # Score-oriented reward and selection (the 61+ point objective).
     parser.add_argument("--win-weight", type=float, default=1.0)
     parser.add_argument("--placement-weight", type=float, default=0.3)
     parser.add_argument("--score-weight", type=float, default=1.2)
     parser.add_argument("--success-weight", type=float, default=1.5)
     parser.add_argument("--margin-weight", type=float, default=0.4)
+    parser.add_argument("--success-threshold", type=float, default=61.0,
+        help="Score threshold that counts as a successful game (reward bonus)")
 
     # League / evaluation.
     parser.add_argument("--league-fraction", type=float, default=0.85)
@@ -446,6 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             score_weight=args.score_weight,
             success_weight=args.success_weight,
             margin_weight=args.margin_weight,
+            success_threshold=args.success_threshold,
             goal_selection=True,
             device=device,
             eval_every=args.eval_every,

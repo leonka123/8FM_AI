@@ -91,7 +91,7 @@ class NetworkTests(unittest.TestCase):
         self.assertEqual(loaded.feature_version, net.feature_version)
 
     def test_feature_version_layouts_roundtrip(self):
-        for version in (1, 2, 3, 4):
+        for version in (1, 2, 3, 4, 5, 6):
             net = create_network(seed=version, feature_version=version)
             self.assertEqual(net.feature_version, version)
             self.assertEqual(
@@ -104,13 +104,24 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(loaded.feature_version, version)
             self.assertEqual(loaded.W1.shape, net.W1.shape)
             np.testing.assert_allclose(net.W1, loaded.W1)
-        # Every richer layout must expose strictly more inputs.
+        # Every richer layout must expose strictly more inputs.  v5 and v6 are
+        # appended after the previous layout, so they are prefix-nested: the
+        # older feature vectors are exact prefixes of the newer ones, which is
+        # what makes a v6 model a strict superset of a v5 model (no regression).
         self.assertGreater(state_feature_size(2), state_feature_size(1))
         self.assertGreater(action_feature_size(2), action_feature_size(1))
         self.assertGreater(state_feature_size(3), state_feature_size(2))
         self.assertGreater(action_feature_size(3), action_feature_size(2))
         self.assertGreater(state_feature_size(4), state_feature_size(3))
         self.assertGreater(action_feature_size(4), action_feature_size(3))
+        self.assertGreater(state_feature_size(5), state_feature_size(4))
+        self.assertGreater(action_feature_size(5), action_feature_size(4))
+        self.assertGreater(state_feature_size(6), state_feature_size(5))
+        self.assertGreater(action_feature_size(6), action_feature_size(5))
+        self.assertEqual(state_feature_size(5), 348)
+        self.assertEqual(action_feature_size(5), 49)
+        self.assertEqual(state_feature_size(6), 388)
+        self.assertEqual(action_feature_size(6), 52)
 
     def test_lu_sol_preset_is_the_maximal_recipe(self):
         import inspect

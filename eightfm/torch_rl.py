@@ -1689,7 +1689,7 @@ def train_lu_cosmos(
     huber_delta: float | None = 1.0,
     target_kl: float | None = 0.02,
     l2: float = 0.0,
-    success_threshold: float = 60.0,
+    success_threshold: float = 61.0,
     win_weight: float = LU_COSMOS_WIN_WEIGHT,
     placement_weight: float = LU_COSMOS_PLACEMENT_WEIGHT,
     score_weight: float = LU_COSMOS_SCORE_WEIGHT,

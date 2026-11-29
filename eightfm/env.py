@@ -93,7 +93,7 @@ class StepResult:
 # one it was trained with.
 
 LATEST_FEATURE_VERSION = 3
-SUPPORTED_FEATURE_VERSIONS = (1, 2, 3, 4, 5)
+SUPPORTED_FEATURE_VERSIONS = (1, 2, 3, 4, 5, 6)
 
 # v5 ("cosmos") models the opponents instead of only the table.  Every extra
 # value is a deterministic function of public information that exists in both
@@ -101,6 +101,7 @@ SUPPORTED_FEATURE_VERSIONS = (1, 2, 3, 4, 5)
 # hand sizes, supplier/receiver and the undealt remainder), so no cross-head or
 # architecture change is needed and the network stays a deployable RLNetwork.
 V5_MAX_OPPONENTS = 6
+V6_MAX_OPPONENTS = 6
 
 # Combo completion thresholds used by :class:`eightfm.baselines.ComboPolicy`.
 # The feature encoder exposes the same progress signal to the network so it
@@ -285,6 +286,43 @@ def _action_feature_names_v5_extra() -> list[str]:
     ]
 
 
+def _state_feature_names_v6_extra() -> list[str]:
+    """v6 refinements: my combo identity, distance to 61, hand quality,
+    opponent combo identity, turn order, my rank."""
+    names: list[str] = []
+    # My combo identity and distance
+    for card_id in CARD_IDS:
+        names.append(f"my_combo_missing:{card_id}")
+    names.append("my_best_combo_progress")
+    names.append("my_best_combo_remaining")
+    names.append("my_distinct_combo_cards")
+    # Distance to 61 (success threshold)
+    names.append("dist_to_61")
+    # My rank among all players
+    names.append("my_score_rank")
+    names.append("my_score_rank_normalized")
+    # Opponent combo identity - which combo the leader is closest to
+    for card_id in CARD_IDS:
+        names.append(f"leader_combo_missing:{card_id}")
+    names.append("leader_best_combo_progress")
+    names.append("leader_best_combo_remaining")
+    # Turn order: who acts before/after me
+    names.append("players_before_me")
+    names.append("players_after_me")
+    names.append("is_first_to_act")
+    names.append("is_last_to_act")
+    return names
+
+
+def _action_feature_names_v6_extra() -> list[str]:
+    """v6 action features: my combo advance, leader denial, turn continuation."""
+    return [
+        "advances_my_best_combo",
+        "denies_leader_best_combo",
+        "will_get_another_turn",
+    ]
+
+
 def state_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
     if version == 1:
         return _state_feature_names_v1()
@@ -310,6 +348,15 @@ def state_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
             + _state_feature_names_v3_extra()
             + _state_feature_names_v4_extra()
             + _state_feature_names_v5_extra()
+        )
+    if version == 6:
+        return (
+            _state_feature_names_v1()
+            + _state_feature_names_v2_extra()
+            + _state_feature_names_v3_extra()
+            + _state_feature_names_v4_extra()
+            + _state_feature_names_v5_extra()
+            + _state_feature_names_v6_extra()
         )
     raise ValueError(f"Unsupported state feature version: {version}")
 
@@ -339,6 +386,15 @@ def action_feature_names(version: int = LATEST_FEATURE_VERSION) -> list[str]:
             + _action_feature_names_v3_extra()
             + _action_feature_names_v4_extra()
             + _action_feature_names_v5_extra()
+        )
+    if version == 6:
+        return (
+            _action_feature_names_v1()
+            + _action_feature_names_v2_extra()
+            + _action_feature_names_v3_extra()
+            + _action_feature_names_v4_extra()
+            + _action_feature_names_v5_extra()
+            + _action_feature_names_v6_extra()
         )
     raise ValueError(f"Unsupported action feature version: {version}")
 
@@ -1052,6 +1108,139 @@ def _action_features_v5_extra(obs: Observation, action: Action) -> list[float]:
     ]
 
 
+def _state_features_v6_extra(obs: Observation) -> list[float]:
+    """v6 refinements: my combo identity, distance to 61, hand quality,
+    opponent combo identity, turn order, my rank."""
+    tables = _v5_tables(obs)
+    hand = Counter(obs.hand)
+    own_open = Counter(
+        card_id for card_id, is_closed in obs.own_plays if not is_closed and card_id
+    )
+    own_score = float(obs.scores[obs.player])
+    n = obs.player_count
+
+    result: list[float] = []
+
+    # My combo identity and distance (per card: copies needed to complete)
+    for card_id in CARD_IDS:
+        threshold = COMBO_THRESHOLDS.get(card_id)
+        if threshold is not None:
+            have = own_open.get(card_id, 0) + hand.get(card_id, 0)
+            missing = max(0, threshold - have) / float(threshold)
+        else:
+            missing = 0.0
+        result.append(missing)
+    # My best combo progress
+    best_progress = 0.0
+    best_remaining = 0.0
+    distinct = 0
+    for card_id, threshold in COMBO_THRESHOLDS.items():
+        have = own_open.get(card_id, 0) + hand.get(card_id, 0)
+        if have > 0:
+            progress = min(1.0, have / threshold)
+            if progress > best_progress:
+                best_progress = progress
+                best_remaining = max(0.0, threshold - have) / threshold
+            distinct += 1
+    result.append(best_progress)
+    result.append(best_remaining)
+    result.append(_norm(distinct, len(COMBO_THRESHOLDS)))
+
+    # Distance to 61 (success threshold)
+    result.append(_norm(max(0.0, 61.0 - own_score), 61.0))
+
+    # My rank among all players
+    all_scores = list(obs.scores)
+    my_rank = sum(1 for s in all_scores if s > own_score) + 1
+    result.append(_norm(my_rank, n))
+    result.append((my_rank - 1) / max(1, n - 1))
+
+    # Opponent combo identity - which combo the leader is closest to
+    leader_open = tables["leader_open"]
+    for card_id in CARD_IDS:
+        threshold = COMBO_THRESHOLDS.get(card_id)
+        if threshold is not None:
+            have = leader_open.get(card_id, 0)
+            missing = max(0, threshold - have) / float(threshold)
+        else:
+            missing = 0.0
+        result.append(missing)
+    # Leader best combo progress
+    leader_best_progress = 0.0
+    leader_best_remaining = 0.0
+    for card_id, threshold in COMBO_THRESHOLDS.items():
+        have = leader_open.get(card_id, 0)
+        if have > 0:
+            progress = min(1.0, have / threshold)
+            if progress > leader_best_progress:
+                leader_best_progress = progress
+                leader_best_remaining = max(0.0, threshold - have) / threshold
+    result.append(leader_best_progress)
+    result.append(leader_best_remaining)
+
+    # Turn order: who acts before/after me
+    # In this game everyone acts simultaneously, but we can encode position
+    # relative to supplier/receiver for passing dynamics
+    supplier = obs.pass_supplier
+    receiver = obs.pass_receiver
+    players_before = (obs.player - supplier) % n
+    players_after = (receiver - obs.player) % n
+    result.append(_norm(players_before, n))
+    result.append(_norm(players_after, n))
+    result.append(1.0 if players_before == 0 else 0.0)
+    result.append(1.0 if players_after == 0 else 0.0)
+
+    return result
+
+
+def _action_features_v6_extra(obs: Observation, action: Action) -> list[float]:
+    """v6 action features: my combo advance, leader denial, turn continuation."""
+    tables = _v5_tables(obs)
+    hand = Counter(obs.hand)
+    own_open = Counter(
+        card_id for card_id, is_closed in obs.own_plays if not is_closed and card_id
+    )
+    own_score = float(obs.scores[obs.player])
+    card_id = action.card_id
+
+    result: list[float] = []
+
+    # Advances my best combo
+    my_best_card = None
+    my_best_progress = 0.0
+    for c, threshold in COMBO_THRESHOLDS.items():
+        have = own_open.get(c, 0) + hand.get(c, 0)
+        if have > 0:
+            progress = min(1.0, have / threshold)
+            if progress > my_best_progress:
+                my_best_progress = progress
+                my_best_card = c
+    advances_my = 1.0 if (card_id == my_best_card and my_best_card is not None) else 0.0
+    result.append(advances_my)
+
+    # Denies leader's best combo
+    leader_open = tables["leader_open"]
+    leader_best_card = None
+    leader_best_progress = 0.0
+    for c, threshold in COMBO_THRESHOLDS.items():
+        have = leader_open.get(c, 0)
+        if have > 0:
+            progress = min(1.0, have / threshold)
+            if progress > leader_best_progress:
+                leader_best_progress = progress
+                leader_best_card = c
+    denies_leader = 1.0 if (card_id == leader_best_card and leader_best_card is not None) else 0.0
+    result.append(denies_leader)
+
+    # Will I get another turn? (heuristic: cards left in hand after play > 0 or round not ending)
+    plays_in_round = max(0, len(obs.own_plays) - 5 * (obs.round_number - 1))
+    hand_after = max(0, 6 - plays_in_round - 1)
+    will_get_another = 1.0 if hand_after > 0 else 0.0
+    result.append(will_get_another)
+
+    return result
+
+
 def state_features(
     obs: Observation, version: int = LATEST_FEATURE_VERSION
 ) -> list[float]:
@@ -1076,6 +1265,15 @@ def state_features(
             + _state_features_v3_extra(obs)
             + _state_features_v4_extra(obs)
             + _state_features_v5_extra(obs)
+        )
+    if version == 6:
+        return (
+            base
+            + _state_features_v2_extra(obs)
+            + _state_features_v3_extra(obs)
+            + _state_features_v4_extra(obs)
+            + _state_features_v5_extra(obs)
+            + _state_features_v6_extra(obs)
         )
     raise ValueError(f"Unsupported state feature version: {version}")
 
@@ -1108,6 +1306,15 @@ def action_features(
             + _action_features_v3_extra(obs, action)
             + _action_features_v4_extra(obs, action)
             + _action_features_v5_extra(obs, action)
+        )
+    if version == 6:
+        return (
+            base
+            + _action_features_v2_extra(obs, action)
+            + _action_features_v3_extra(obs, action)
+            + _action_features_v4_extra(obs, action)
+            + _action_features_v5_extra(obs, action)
+            + _action_features_v6_extra(obs, action)
         )
     raise ValueError(f"Unsupported action feature version: {version}")
 
