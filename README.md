@@ -503,17 +503,17 @@ python -X utf8 -m eightfm tournament --participants luna,sol,astra,supervised,gr
 Порог успеха по умолчанию — **61** (`--success-threshold 61`): успешной считается игра со счётом выше порога, и это же число стоит в `dist_to_61` признаков v6. У `lu_astra` и `lu_sol` порог остаётся 60.
 
 ```powershell
-# локальный smoke-тест (секунды на CPU): v5-признаки + BC от lu_astra + гейт
-python -X utf8 -m eightfm train-lu-cosmos --updates 2 --games-per-update 8 --players 3,4 --device cpu --hidden1 64 --hidden2 32 --action-hidden 32 --warm-start-games 4 --bc-epochs 1 --eval-every 0 --checkpoint-every 0 --bc-teacher models/lu_astra.json --selection-opponent models/lu_astra.json --league-opponents none
+# локальный smoke-тест (секунды на CPU): v6-признаки + BC от lu_astra + гейт
+python -X utf8 -m eightfm train-lu-cosmos --updates 2 --games-per-update 8 --players 3,4 --device cpu --hidden1 64 --hidden2 32 --action-hidden 32 --warm-start-games 4 --bc-epochs 1 --eval-every 0 --checkpoint-every 0 --bc-teacher models/lu_astra.json --selection-opponent models/lu_astra.json --league-opponents none --feature-version 6
 
-# полный прогон на Kaggle GPU (≈11 ч чистого времени, возобновляемо)
+# полный прогон на Kaggle GPU (≈11 ч чистого времени, возобновляемо) — библиотечный/CLI дефолт v5
 python kaggle/train_lu_cosmos.py --work-dir /kaggle/working --total-updates 12000 --time-budget-seconds 39600
 
-# opt-in v6: те же данные + комбо-идентичность, dist_to_61 и порядок хода
-python kaggle/train_lu_cosmos.py --work-dir /kaggle/working --total-updates 12000 --feature-version 6 --time-budget-seconds 39600
+# ноутбук Kaggle — **по умолчанию v6** (залил и Run All)
+# opt-in v5 на Kaggle: в CONFIG поставь "feature_version": 5
 ```
 
-Готовый ноутбук — `kaggle/lu_cosmos-training.ipynb` (клонирует репо, находит учителя `lu_astra` в репозитории или в подключённом датасете, запускает драйвер, потом оценивает и гоняет турнир), драйвер — `kaggle/train_lu_cosmos.py`. Драйвер возобновляемый и проверяет версию признаков: он откажется продолжать чекпоинт с другим раскладом, пока не передать `--reset`.
+Готовый ноутбук — `kaggle/lu_cosmos-training.ipynb` (клонирует репо, находит учителя `lu_astra` в репозитории или в подключённом датасете, запускает драйвер с **v6 по умолчанию**, потом оценивает и гоняет турнир), драйвер — `kaggle/train_lu_cosmos.py`. Ноутбук сам определяет расклад возобновляемого чекпоинта (v5/v6), так что не придётся править флаги вручную — просто загрузил и Run All. Драйвер проверяет версию признаков и откажется продолжать чекпоинт с другим раскладом без `--reset`.
 
 Артефакты: `lu_cosmos.json` (лучшая модель), `lu_cosmos-latest.json` (для продолжения), `lu_cosmos-metrics.json`, `driver_state.json` и `checkpoints/`. Компактный экспорт (`save_rl(..., compact=True)`, округление до 5 знаков) даёт ~31 МБ вместо ~104 МБ.
 
