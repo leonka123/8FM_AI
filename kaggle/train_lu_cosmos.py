@@ -361,7 +361,10 @@ def main(argv: list[str] | None = None) -> int:
         best_score = float("-inf")
 
     print("=" * 68)
-    print(" lu_cosmos — resumable training driver (v5 opponent modelling)")
+    print(
+        " lu_cosmos — resumable training driver "
+        f"(features v{args.feature_version})"
+    )
     print(f" repo         : {repo}")
     print(f" work dir     : {work}")
     print(f" resume step  : {global_step}/{args.total_updates}")
