@@ -30,7 +30,7 @@ from .telegram_assistant import (
 APP_NAME = "8ФМ Ассистент"
 APP_VERSION = "1.0"
 APP_DIR_NAME = "8FM Assistant"
-DEFAULT_MODEL = "models/lu_luna.json"
+DEFAULT_MODEL = "models/lu_sol.json"
 
 BG = "#eef1f7"
 CARD = "#ffffff"
@@ -73,7 +73,8 @@ GUIDE_TEXT = """КАК ПОДКЛЮЧИТЬ АССИСТЕНТА — ПОШАГ�
    • Пауза перед ходом — 20 секунд по умолчанию. Меньше делать не стоит:
      мгновенный ответ выглядит подозрительно.
    • Модель — оставьте пустым, чтобы использовать встроенную
-     models/lu_luna.json, или выберите другой JSON через «Обзор…».
+     models/lu_sol.json (самая сильная модель), или выберите другой
+     JSON через «Обзор…».
 
 4. Войдите в Telegram
    • Нажмите «Запустить».
@@ -90,7 +91,7 @@ GUIDE_TEXT = """КАК ПОДКЛЮЧИТЬ АССИСТЕНТА — ПОШАГ�
 
 6. Проверьте работу
    • Статус в шапке должен стать зелёным: «Работает — жду ходы».
-   • В журнале появятся строки о найденных сообщениях и выборе lu_luna.
+   • В журнале появятся строки о найденных сообщениях и выборе lu_sol.
    • Для безопасной проверки включите «Пробный режим»: ассистент
      покажет решение, но не нажмёт кнопку.
 
@@ -605,7 +606,7 @@ class DesktopApp:
         ).pack(anchor="w")
         tk.Label(
             titles,
-            text=f"8ФМ Classic · lu_luna · автоход в Telegram · v{APP_VERSION}",
+            text=f"8ФМ Classic · lu_sol · автоход в Telegram · v{APP_VERSION}",
             bg=DARK, fg="#94a3b8", font=("Segoe UI", 8), anchor="w",
         ).pack(anchor="w")
 
@@ -811,11 +812,11 @@ class DesktopApp:
             side="left", padx=(self.px(6), 0),
         )
         self.ttk.Button(
-            row, text="lu_luna",
+            row, text="lu_sol",
             command=lambda: self.var_model.set(DEFAULT_MODEL),
         ).pack(side="left", padx=(self.px(6), 0))
         tk.Label(
-            model_frame, text="Пусто — встроенная models/lu_luna.json.",
+            model_frame, text="Пусто — встроенная models/lu_sol.json (самая сильная).",
             bg=CARD, fg=MUTED, font=("Segoe UI", 8), anchor="w",
         ).pack(fill="x", pady=(self.px(2), 0))
         return outer

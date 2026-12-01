@@ -38,9 +38,9 @@ class AppSettingsTests(unittest.TestCase):
             settings.save(path)
             self.assertEqual(AppSettings.load(path), settings)
 
-    def test_model_defaults_to_lu_luna(self):
-        self.assertEqual(AppSettings().model_path, "models/lu_luna.json")
-        self.assertEqual(AppSettings(model_path="").to_assistant_config(Path("C:/userdata")).model_path, str(Path(__file__).resolve().parent.parent / "models" / "lu_luna.json"))
+    def test_model_defaults_to_lu_sol(self):
+        self.assertEqual(AppSettings().model_path, "models/lu_sol.json")
+        self.assertEqual(AppSettings(model_path="").to_assistant_config(Path("C:/userdata")).model_path, str(Path(__file__).resolve().parent.parent / "models" / "lu_sol.json"))
 
     def test_unknown_keys_are_ignored(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,7 +102,7 @@ class AppSettingsTests(unittest.TestCase):
         settings = AppSettings(api_id=1, api_hash="h", phone="+1", player_name="Аня")
         config = settings.to_assistant_config(Path("C:/userdata"))
         self.assertEqual(Path(config.session).name, "telegram-assistant")
-        self.assertTrue(Path(config.model_path).name == "lu_luna.json")
+        self.assertTrue(Path(config.model_path).name == "lu_sol.json")
         self.assertEqual(config.player_name, "Аня")
         self.assertEqual(config.reply_delay_seconds, 20.0)
         self.assertIsNone(config.seed)

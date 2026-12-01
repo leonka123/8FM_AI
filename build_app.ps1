@@ -3,8 +3,10 @@
 #   python -m pip install pyinstaller
 #   powershell -ExecutionPolicy Bypass -File build_app.ps1
 #
-# The result is dist\8FM-Assistant.exe. It bundles models/lu_luna.json, so the
-# executable can be copied to another Windows machine without Python installed.
+# The result is dist\8FM-Assistant.exe. It bundles models/lu_sol.json (the
+# strongest model, used by default) and models/lu_luna.json (for existing
+# configs), so the executable can be copied to another Windows machine without
+# Python installed.
 
 $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
@@ -12,8 +14,8 @@ Set-Location -Path $PSScriptRoot
 $python = (Get-Command python).Source
 Write-Host "Python: $python"
 
-if (-not (Test-Path "models\lu_luna.json")) {
-    throw "models\lu_luna.json not found; build must run from the project root"
+if (-not (Test-Path "models\lu_sol.json")) {
+    throw "models\lu_sol.json not found; build must run from the project root"
 }
 
 # Generate the application icon from the same drawing used by the tray.
@@ -47,6 +49,7 @@ print('icon: build/app.ico')
     --name "8FM-Assistant" `
     --icon "build\app.ico" `
     --version-file "build\version_info.txt" `
+    --add-data "models\lu_sol.json;models" `
     --add-data "models\lu_luna.json;models" `
     --hidden-import "pystray._win32" `
     --collect-submodules "pystray" `

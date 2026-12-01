@@ -483,7 +483,7 @@ def main() -> int:
     app_parser.add_argument("--config", help="Path to the settings JSON")
     tg_parser = subparsers.add_parser(
         "telegram-assistant",
-        help="Answer pending 8ФМ Classic choices in Telegram with lu_luna",
+        help="Answer pending 8ФМ Classic choices in Telegram with lu_sol",
     )
     tg_parser.add_argument("--config", help="Path to a JSON config file")
     tg_parser.add_argument("--api-id", type=int, help="Telegram api_id (or TELEGRAM_API_ID)")
@@ -491,7 +491,7 @@ def main() -> int:
     tg_parser.add_argument("--phone", help="Phone for the first login (or TELEGRAM_PHONE)")
     tg_parser.add_argument("--chat", help="Chat/username of the game bot (default @phys8math8bot)")
     tg_parser.add_argument("--player", help="Your name in the game (default Леончик)")
-    tg_parser.add_argument("--model", help="RL checkpoint (default models/lu_luna.json)")
+    tg_parser.add_argument("--model", help="RL checkpoint (default models/lu_sol.json)")
     tg_parser.add_argument("--session", help="Telethon session path (default data/telegram-assistant)")
     tg_parser.add_argument("--min-delay", type=float, help="Min delay in minutes (reserved; delay is currently disabled)")
     tg_parser.add_argument("--max-delay", type=float, help="Max delay in minutes (reserved; delay is currently disabled)")

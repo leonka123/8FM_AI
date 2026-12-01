@@ -1,8 +1,8 @@
-"""Telegram auto-chooser for 8ФМ Classic, driven by the lu_luna RL policy.
+"""Telegram auto-chooser for 8ФМ Classic, driven by the lu_sol RL policy.
 
 The game bot posts a message with an inline keyboard: one button per card to
 play it open, plus an ❌ button per card to play it closed.  This module reads
-that message, lets ``lu_luna`` pick the move, and presses the matching button.
+that message, lets ``lu_sol`` pick the move, and presses the matching button.
 
 Behaviour required by the user:
 
@@ -78,7 +78,7 @@ class AssistantConfig:
     phone: str | None = None
     chat: str = "@phys8math8bot"
     player_name: str = "Леончик"
-    model_path: str = "models/lu_luna.json"
+    model_path: str = "models/lu_sol.json"
     session: str = "data/telegram-assistant"
     min_delay_minutes: float = 40.0
     max_delay_minutes: float = 80.0
@@ -282,7 +282,7 @@ def choose_plan(
     immediate: bool = False,
     rng: random.Random | None = None,
 ) -> ChoicePlan:
-    """Full offline decision: validate, rank with lu_luna, map to a button."""
+    """Full offline decision: validate, rank with lu_sol, map to a button."""
     from .rl_train import rank_message_actions
 
     pack = check_pack(message_text, config)
@@ -494,7 +494,7 @@ class TelegramAssistant:
             )
             return None
         _log(
-            f"сообщение #{message.id}: lu_luna выбрала {plan.label} "
+            f"сообщение #{message.id}: lu_sol выбрала {plan.label} "
             f"(score {plan.policy_score:+.3f}, p={plan.probability:.2f})"
         )
         for warning in plan.warnings:
